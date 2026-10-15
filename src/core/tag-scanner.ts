@@ -1,5 +1,5 @@
 /**
- * The canonical reader for a Cotton tag and its attributes.
+ * The canonical reader for a Cotton tag, its attributes and its pair.
  *
  * Why this is a scanner and not a regex: a regex has no notion of "I am inside
  * a value". Every attribute reader in this extension used to be its own
@@ -21,6 +21,13 @@
  * and "unknown prop" diagnostics, and — worse — a phantom that happens to share
  * a required prop's name silently suppresses that prop's missing-required
  * warning. This module exists so there is exactly one place that gets it right.
+ *
+ * Pairing has the same history. Features that rewrite both halves of a tag found
+ * the closing with their own pattern and a bare search for `>`, so a `>` inside a
+ * value, or a tag inside a comment, sent them to the wrong closing. Typing a new
+ * tag inside a parent could rename the parent's closing. `scanCottonTags`
+ * resolves every pair once, with the same rules as the attribute readers, and
+ * reports a pair only when it is unambiguous.
  *
  * Everything here is pure: no `vscode` import, no I/O.
  */
@@ -371,4 +378,143 @@ export function findCottonTags(text: string): CottonTag[] {
     }
 
     return tags;
+}
+
+// ── Tag pairing ───────────────────────────────────────────────────────────
+
+/** What a Cotton tag is for pairing purposes.
+ *  - `open`  — `<c-card>`: waits for a `</c-card>`.
+ *  - `close` — `</c-card>`.
+ *  - `self`  — `<c-icon />`, and `<c-vars>` however it is written: never has a
+ *              partner and never affects the nesting of the tags around it. */
+export type TagKind = 'open' | 'close' | 'self';
+
+export interface TagToken {
+    kind: TagKind;
+    /** Dotted name without the `c-` prefix (`atoms.button`). */
+    name: string;
+    /** Offset of the `<`. */
+    start: number;
+    /** Offset of the first character of `name`. */
+    nameStart: number;
+    /** Offset one past the last character of `name`. */
+    nameEnd: number;
+    /** Offset one past the closing `>`. */
+    end: number;
+    /** Index in the scanned array of the unambiguous partner, or `-1`. Filled
+     *  by `scanCottonTags`; read it through `findPartner`. */
+    partner: number;
+}
+
+/** Matches the head of an opening or closing tag. Case-sensitive on purpose:
+ *  Cotton only recognises lowercase `c-`, so `<C-Card>` is plain HTML. */
+function pairingHeadRe(): RegExp {
+    return /<(\/?)c-([\w.-]+)/g;
+}
+
+/** Where a closing tag ends: optional whitespace — a newline included — then `>`.
+ *  A closing tag carries no attributes, so anything else means it is not one. */
+function closingTagEnd(text: string, from: number): number | undefined {
+    let i = from;
+    while (i < text.length && isSpace(text[i])) { i++; }
+    return text[i] === '>' ? i + 1 : undefined;
+}
+
+/**
+ * Every Cotton tag in `text`, in source order, in one pass, with each tag's
+ * partner already resolved so `findPartner` is a lookup.
+ *
+ * What counts as a token: a head whose name is valid and whose `>` is found
+ * (quote- and Django-aware, via `findTagEnd`). A tag still being typed has no
+ * `>` yet and is not a token, so it cannot disturb the pairs around it.
+ *
+ * Pairing, in two steps:
+ *   1. Per name, match closings to openings like brackets. An opening nobody
+ *      closes, or a closing nobody opens, is an ORPHAN: it is left out of step 2
+ *      so a stray `<c-row>` inside a card cannot make the card ambiguous.
+ *   2. Across names, a candidate pair is kept only if nothing crosses it. When a
+ *      closing arrives while a different tag is still open above its opening
+ *      (`<c-a><c-b></c-a></c-b>`), every pair involved is dropped — there is no
+ *      way to know which of them the author meant.
+ */
+export function scanCottonTags(text: string): TagToken[] {
+    const tokens: TagToken[] = [];
+    const re = pairingHeadRe();
+    const skip = commentRanges(text);
+    let skipAt = 0;
+
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+        while (skipAt < skip.length && skip[skipAt][1] <= m.index) { skipAt++; }
+        if (skipAt < skip.length && m.index >= skip[skipAt][0]) { continue; }
+
+        const name = m[2];
+        if (!isValidTagName(name)) { continue; }
+
+        const nameStart = m.index + m[0].length - name.length;
+        const nameEnd = m.index + m[0].length;
+
+        if (m[1] === '/') {
+            const end = closingTagEnd(text, nameEnd);
+            if (end === undefined) { continue; }
+            tokens.push({ kind: 'close', name, start: m.index, nameStart, nameEnd, end, partner: -1 });
+            re.lastIndex = end;
+            continue;
+        }
+
+        const found = findTagEnd(text, nameEnd);
+        if (!found) { continue; }
+        // `<c-vars>` only declares props: it has no body, with or without `/`.
+        const kind: TagKind = found.selfClosing || name === 'vars' ? 'self' : 'open';
+        tokens.push({ kind, name, start: m.index, nameStart, nameEnd, end: found.gt + 1, partner: -1 });
+        re.lastIndex = found.gt + 1;
+    }
+
+    resolvePartners(tokens);
+    return tokens;
+}
+
+function resolvePartners(tokens: TagToken[]): void {
+    // Step 1: per-name bracket matching. `candidate[i]` is the would-be partner.
+    const candidate = new Array<number>(tokens.length).fill(-1);
+    const openByName = new Map<string, number[]>();
+    for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t.kind === 'open') {
+            const stack = openByName.get(t.name);
+            if (stack) { stack.push(i); } else { openByName.set(t.name, [i]); }
+        } else if (t.kind === 'close') {
+            const o = openByName.get(t.name)?.pop();
+            if (o !== undefined) { candidate[o] = i; candidate[i] = o; }
+        }
+    }
+
+    // Step 2: keep a candidate only if no other candidate crosses it.
+    const bad = new Array<boolean>(tokens.length).fill(false);
+    const open: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+        if (candidate[i] === -1) { continue; }
+        if (tokens[i].kind === 'open') { open.push(i); continue; }
+
+        const o = candidate[i];
+        if (bad[o]) { continue; }
+        // Everything above `o` is still waiting for a closing that comes after
+        // this one: those pairs interleave with ours.
+        let crossed = false;
+        for (let top = open.pop(); top !== undefined; top = open.pop()) {
+            if (top === o) { break; }
+            crossed = true;
+            bad[top] = true;
+            bad[candidate[top]] = true;
+        }
+        if (crossed) { continue; }
+        tokens[o].partner = i;
+        tokens[i].partner = o;
+    }
+}
+
+/** The unambiguous partner of `tokens[i]`, or `undefined`. */
+export function findPartner(tokens: readonly TagToken[], i: number): TagToken | undefined {
+    const p = tokens[i]?.partner;
+    return p === undefined || p < 0 ? undefined : tokens[p];
 }
