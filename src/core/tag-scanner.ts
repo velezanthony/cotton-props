@@ -32,6 +32,8 @@
  * Everything here is pure: no `vscode` import, no I/O.
  */
 
+import { COTTON_TAG_PREFIX } from './constants';
+
 /** What an attribute is, from Cotton's point of view.
  *  - `static`  — `size="md"`, a plain prop with a literal value.
  *  - `dynamic` — `:size="expr"`, Cotton's expression form of the same prop.
@@ -318,6 +320,92 @@ export function findCottonTags(text: string): CottonTag[] {
     return lexTemplate(text).heads;
 }
 
+/** The opening head the cursor sits in. */
+export interface TagAtOffset {
+    /** Dotted name as far as the cursor has typed it. */
+    name: string;
+    /** Offset of the `<`. */
+    index: number;
+    /** Offset one past `name`: where the attributes start. */
+    bodyOffset: number;
+}
+
+/** A head that may hold the cursor. `end` is one past its `>`, or `Infinity`
+ *  for a head that has none yet. */
+interface HeadCandidate extends OpenHead {
+    end: number;
+}
+
+/**
+ * The Cotton opening head that `offset` sits inside, read with the same lexer as
+ * `findCottonTags`, so a tag in a comment, raw text or a value is never the
+ * answer and a `>` inside a value never ends the head.
+ *
+ * The cursor counts as inside a head when the text from the `<` up to `offset`
+ * has not reached its `>`. A head with no `>` yet counts too — completion runs
+ * while the tag is being typed — as long as nothing else opens before the
+ * cursor. The `<c-` prefix is not inside: at least one character of the name
+ * must be before `offset`, and the name is cut at `offset`.
+ *
+ * This runs on every keystroke, so candidates are sorted once and walked
+ * backwards from the cursor: the nearest head that reaches it wins and nothing
+ * before it is examined, apart from the heads whose quoted value it sits in.
+ */
+export function findTagAtOffset(text: string, offset: number): TagAtOffset | undefined {
+    const { heads, openHeads } = lexTemplate(text);
+    const candidates: HeadCandidate[] = [
+        ...heads.map(h => ({ index: h.index, nameEnd: h.bodyOffset, end: h.end })),
+        ...openHeads.map(h => ({ ...h, end: Infinity })),
+    ];
+    candidates.sort((x, y) => x.index - y.index);
+
+    let i = lastBefore(candidates, offset - COTTON_TAG_PREFIX.length);
+    // A head that ended before the cursor is ruled out by comparing offsets; only
+    // the rest pay for reading the head.
+    while (i >= 0 && !(candidates[i].end > offset && headReaches(text, candidates[i], offset, QUOTE_AND_GT))) { i--; }
+    if (i < 0) { return undefined; }
+
+    // A `<c-` written inside the quoted value of the head before it is text.
+    while (i > 0
+        && candidates[i - 1].end > offset
+        && headReaches(text, candidates[i - 1], candidates[i].index, QUOTE_CLOSERS)) { i--; }
+
+    const best = candidates[i];
+    const nameEnd = Math.min(best.nameEnd, offset);
+    return { name: text.substring(best.index + COTTON_TAG_PREFIX.length, nameEnd), index: best.index, bodyOffset: nameEnd };
+}
+
+/** Index of the last candidate that starts before `limit`, or `-1`. */
+function lastBefore(candidates: readonly HeadCandidate[], limit: number): number {
+    let lo = 0;
+    let hi = candidates.length - 1;
+    let found = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (candidates[mid].index < limit) { found = mid; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    return found;
+}
+
+/** Ways to end the text so `findTagEnd` can close it at the very end. */
+const QUOTE_CLOSERS: readonly string[] = ['">', '\'>'];
+const QUOTE_AND_GT: readonly string[] = ['>', ...QUOTE_CLOSERS];
+
+/** Whether `head` is still open at `offset`: its text up to there, closed by one
+ *  of `closers`, ends the tag exactly at that point. A cursor inside a quoted
+ *  value would swallow a bare `>`, so the quote closers are tried too; on their
+ *  own they tell whether a quote is open at `offset`. Only the head's own text is
+ *  copied, so the cost follows the head, not the document. */
+function headReaches(text: string, head: OpenHead, offset: number, closers: readonly string[]): boolean {
+    const before = text.substring(head.index, offset);
+    const from = Math.min(head.nameEnd - head.index, before.length);
+    for (const closer of closers) {
+        const found = findTagEnd(before + closer, from);
+        if (found && found.gt === before.length + closer.length - 1) { return true; }
+    }
+    return false;
+}
+
 // ── Tag pairing ───────────────────────────────────────────────────────────
 
 /** What a Cotton tag is for pairing purposes.
@@ -406,6 +494,18 @@ export interface TemplateLex {
     /** Every opening head written with a lowercase `c-`, as `findCottonTags`
      *  reports it: the name as written, invalid names included. */
     heads: CottonTag[];
+    /** Openings written with a lowercase `c-` and a valid name that never reach a
+     *  `>`: a head still being typed, or one the author left open. They are not
+     *  tokens, but they are where the cursor is while completion runs. */
+    openHeads: OpenHead[];
+}
+
+/** An opening head with no end: where it starts and where its name stops. */
+export interface OpenHead {
+    /** Offset of the `<`. */
+    index: number;
+    /** Offset one past the last character of the name. */
+    nameEnd: number;
 }
 
 /** Annotations that are a bare switch: there is no content to read. */
@@ -524,6 +624,7 @@ export function lexTemplate(text: string): TemplateLex {
     const items: WalkItem[] = [];
     const ignored: [number, number][] = [];
     const heads: CottonTag[] = [];
+    const openHeads: OpenHead[] = [];
     const candidate = /[<{]/g;
     const scriptClose = rawCloseRe('script');
     const styleClose = rawCloseRe('style');
@@ -663,7 +764,11 @@ export function lexTemplate(text: string): TemplateLex {
                 // The head is consumed whole, so a `{% if %}` inside it is part of
                 // the tag, never a block that would split the document.
                 const found = findTagEnd(text, headEnd);
-                if (!found || found.gt >= limit) { i = headEnd; continue; }
+                if (!found || found.gt >= limit) {
+                    if (opening && m[2] === 'c-') { openHeads.push({ index: start, nameEnd: headEnd }); }
+                    i = headEnd;
+                    continue;
+                }
                 // `<c-vars>` only declares props: it has no body, with or without `/`.
                 const kind: TagKind = found.selfClosing || name === 'vars' ? 'self' : 'open';
                 items.push({ token: tokens.length });
@@ -683,7 +788,7 @@ export function lexTemplate(text: string): TemplateLex {
         i = htmlEnd ?? i + 1;
     }
 
-    return { tokens, scopes, items, ignored, heads };
+    return { tokens, scopes, items, ignored, heads, openHeads };
 }
 
 /** The head at `start`, whose name `name` ends at `bodyOffset`, as a `CottonTag`. */

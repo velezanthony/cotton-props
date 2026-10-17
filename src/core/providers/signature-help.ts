@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { BUILTIN_TAGS } from '../constants';
 import { findComponentFile, getCachedProps } from '../scanner';
-import { scanTagAttributes } from '../tag-scanner';
+import { findTagAtOffset, scanTagAttributes } from '../tag-scanner';
 import type { PropDefinition } from '../models';
 
 export class CottonSignatureHelpProvider implements vscode.SignatureHelpProvider {
@@ -40,19 +40,11 @@ interface TagInfo {
 function findOpenTag(document: vscode.TextDocument, position: vscode.Position): TagInfo | undefined {
     const fullText = document.getText();
     const cursorOffset = document.offsetAt(position);
-    const textBefore = fullText.substring(0, cursorOffset);
 
-    const lastOpen = textBefore.lastIndexOf('<c-');
-    if (lastOpen === -1) { return undefined; }
+    const found = findTagAtOffset(fullText, cursorOffset);
+    if (!found) { return undefined; }
 
-    const between = textBefore.substring(lastOpen);
-    if (between.includes('>')) { return undefined; }
-
-    const tagMatch = between.match(/^<c-([\w.-]+)/);
-    if (!tagMatch) { return undefined; }
-
-    const attrsBeforeCursor = between.substring(tagMatch[0].length);
-    return { tag: tagMatch[1], attrsBeforeCursor };
+    return { tag: found.name, attrsBeforeCursor: fullText.substring(found.bodyOffset, cursorOffset) };
 }
 
 function buildSignature(tag: string, props: PropDefinition[]): vscode.SignatureInformation {

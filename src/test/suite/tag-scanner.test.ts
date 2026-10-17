@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { scanTagAttributes, findCottonTags, isValidTagName } from '../../core/tag-scanner';
+import { scanTagAttributes, findCottonTags, findTagAtOffset, isValidTagName } from '../../core/tag-scanner';
 
 // These fixtures are synthetic. Each one encodes a shape that the previous
 // regex-based reader got wrong: a `>` inside a value truncated the tag body, an
@@ -379,5 +379,52 @@ suite('tag-scanner: text the pairing lexer steps over', () => {
     // malformed; its value is text like any other.
     test('a tag inside the value of a tag with an invalid name is not a usage', () => {
         assert.deepStrictEqual(tagNames('<c-... t="<c-a />">'), ['...', 'ok']);
+    });
+});
+
+suite('tag-scanner: findTagAtOffset', () => {
+    function at(marked: string) {
+        return findTagAtOffset(marked.replace('|', ''), marked.indexOf('|'));
+    }
+
+    test('a closed head: inside it, but not past its >', () => {
+        assert.strictEqual(at('<c-a :x="1" |>')?.name, 'a');
+        assert.strictEqual(at('<c-a :x="1">|'), undefined);
+    });
+
+    test('an unterminated head at the cursor is context', () => {
+        const found = at('<c-atoms.button size="md" |');
+        assert.strictEqual(found?.name, 'atoms.button');
+        assert.strictEqual(found?.index, 0);
+        assert.strictEqual(found?.bodyOffset, 15);
+    });
+
+    test('an unterminated head stops at the next tag that opens before the cursor', () => {
+        assert.strictEqual(at('<c-a <div> |'), undefined);
+        assert.strictEqual(at('<c-a <c-b |')?.name, 'b');
+    });
+
+    test('the name is cut at the cursor, and needs one character', () => {
+        assert.strictEqual(at('<c-atoms.bu|tton')?.name, 'atoms.bu');
+        assert.strictEqual(at('<c-|a'), undefined);
+        assert.strictEqual(at('<c-|'), undefined);
+    });
+
+    test('inside an open quoted value of the head is still that head', () => {
+        assert.strictEqual(at('<c-a title="some <c-b |')?.name, 'a');
+    });
+
+    test('a head written in raw text, a comment or a value is not found', () => {
+        assert.strictEqual(at('<script>"<c-a |</script>'), undefined);
+        assert.strictEqual(at('<!-- <c-a | -->'), undefined);
+        assert.strictEqual(at('<div title="<c-a |">'), undefined);
+    });
+
+    test('many closed tags before the cursor do not hide the head it sits in', () => {
+        const closed = '<c-row :a="1 > 0"></c-row>\n'.repeat(500);
+        const found = at(`${closed}<c-card title="x" |`);
+        assert.strictEqual(found?.name, 'card');
+        assert.strictEqual(at(`${closed}<c-card :a="1">|`), undefined);
+        assert.strictEqual(at(`<c-card :a="1" |>${closed}`)?.name, 'card');
     });
 });
