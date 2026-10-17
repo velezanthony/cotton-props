@@ -283,3 +283,53 @@ suite('tag-scanner: isValidTagName', () => {
         assert.strictEqual(isValidTagName(''), false);
     });
 });
+
+// ── Zones that hold text, not tags ───────────────────────────────────────────
+//
+// What is not a tag for pairing is not a usage for references, hover or
+// "unused" either, so `findCottonTags` skips the same zones as the pairing
+// lexer. A trailing `<c-ok />` proves each scan ran and only the zone was
+// skipped.
+
+suite('tag-scanner: zones that hold text, not tags', () => {
+
+    function tagNames(text: string): string[] {
+        return findCottonTags(`${text}<c-ok />`).map(t => t.name);
+    }
+
+    test('C6: a tag inside <script> is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<script>const t = `<c-a.card>`;</script>'), ['ok']);
+    });
+
+    test('C6: a tag inside <style> is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<style>/* <c-a.card> */</style>'), ['ok']);
+    });
+
+    test('C7: a tag inside {% verbatim %} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{% verbatim %}<c-a.card>{% endverbatim %}'), ['ok']);
+    });
+
+    test('C8: a tag inside the value of a plain HTML attribute is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<div title="<c-a.card>">x</div>'), ['ok']);
+        assert.deepStrictEqual(tagNames(`<a x-html="<c-a.card />">y</a>`), ['ok']);
+    });
+
+    test('C8: a tag inside the value of a Cotton attribute is not a usage', () => {
+        assert.deepStrictEqual(
+            tagNames(`<c-a.outer title="<c-a.inner name='star' />">x</c-a.outer>`),
+            ['a.outer', 'ok'],
+        );
+    });
+
+    test('C5c: the content after @strict / @ignore-unused is not read', () => {
+        assert.deepStrictEqual(tagNames('{# @strict <c-a.card> #}'), ['ok']);
+        assert.deepStrictEqual(tagNames('{# @ignore-unused por ahora <c-a.card /> #}'), ['ok']);
+    });
+
+    test('a script or verbatim region does not hide the tags around it', () => {
+        assert.deepStrictEqual(
+            tagNames('<c-a.one /><script>var x = "<c-a.no>";</script><c-a.two />{% verbatim %}<c-a.no>{% endverbatim %}<c-a.three />'),
+            ['a.one', 'a.two', 'a.three', 'ok'],
+        );
+    });
+});

@@ -292,63 +292,18 @@ export function isValidTagName(name: string): boolean {
  *  annotations live inside `{# ... #}`, so a comment carrying one is a
  *  DEFINITION, not prose. Markup written inside it — `@trigger`'s HTML, a
  *  `description:` that names a component — is a real reference worth resolving,
- *  which is why `commentRanges` never skips an annotation. `lexTemplate` is
- *  stricter: it skips the switches and any annotation that does not close on
- *  its own line.
+ *  which is why `lexTemplate` never skips a well-formed one. It does skip the
+ *  switches and any annotation that does not close on its own line.
  *  Sticky: it is tried at one offset, where a `{#` was found. Whitespace may sit
  *  between `{#` and the word, but nothing else: the word has to come FIRST. */
 const ANNOTATION_HEAD_RE = /\{#\s*@(prop|description|slot|trigger|strict|ignore-unused)\b/y;
 
 /** Comment forms whose contents are never Cotton code. `{# #}` is handled
- *  separately because it is also where annotations live. Only `commentRanges`
- *  (and so `findCottonTags`) reads this; `lexTemplate` has its own list. */
+ *  separately because it is also where annotations live. */
 const PLAIN_COMMENTS: readonly [string, string][] = [
     ['<!--', '-->'],
     ['{% comment %}', '{% endcomment %}'],
 ];
-
-/**
- * Half-open `[start, end)` ranges whose contents must not be read as markup.
- *
- * Ranges rather than blanking the text: offsets stay exactly as the caller sees
- * them with no second copy of the document, and `{% comment %}` — which
- * `blankComments()` does not cover — is handled here too. `findCottonTags` reads
- * these; pairing goes through `lexTemplate`, which also knows raw text and
- * attribute values.
- */
-function commentRanges(text: string): [number, number][] {
-    const ranges: [number, number][] = [];
-
-    for (let i = 0; i < text.length;) {
-        const ch = text[i];
-
-        if (ch === '{' && text.startsWith('{#', i)) {
-            const close = text.indexOf('#}', i + 2);
-            const end = close === -1 ? text.length : close + 2;
-            // An annotation is a definition; only prose is skipped.
-            ANNOTATION_HEAD_RE.lastIndex = i;
-            if (!ANNOTATION_HEAD_RE.test(text)) { ranges.push([i, end]); }
-            i = end;
-            continue;
-        }
-
-        let matched = false;
-        for (const [open, close] of PLAIN_COMMENTS) {
-            if (!text.startsWith(open, i)) { continue; }
-            const closeIdx = text.indexOf(close, i + open.length);
-            // Unterminated: swallow the remainder rather than reading half a
-            // comment as markup.
-            const end = closeIdx === -1 ? text.length : closeIdx + close.length;
-            ranges.push([i, end]);
-            i = end;
-            matched = true;
-            break;
-        }
-        if (!matched) { i++; }
-    }
-
-    return ranges;
-}
 
 /**
  * Find every `<c-NAME ...>` opening tag in `text`, quote- and Django-aware.
@@ -357,11 +312,14 @@ function commentRanges(text: string): [number, number][] {
  * attributes: that regex's `[^>]*?` body silently truncates at the first `>`
  * inside a value, which is exactly what let JavaScript identifiers leak out of
  * `x-data`-style attributes and be reported as props.
+ *
+ * Tags in zones `lexTemplate` ignores (comments, script/style text, verbatim,
+ * plain HTML attribute values, switch and broken annotations) are not usages.
  */
 export function findCottonTags(text: string): CottonTag[] {
     const tags: CottonTag[] = [];
     const re = tagHeadRe();
-    const skip = commentRanges(text);
+    const skip = lexTemplate(text).ignored;
     let skipAt = 0;
 
     let m: RegExpExecArray | null;
@@ -479,8 +437,8 @@ export interface TemplateLex {
 /** Annotations that are a bare switch: there is no content to read. */
 const SWITCH_ANNOTATIONS: ReadonlySet<string> = new Set(['strict', 'ignore-unused']);
 
-/** Zones the lexer skips whole. `{% verbatim %}` is here and not in
- *  `PLAIN_COMMENTS` because `findCottonTags` does not skip it. */
+/** Zones the lexer skips whole: comments, and `{% verbatim %}`, which Django
+ *  prints untouched. */
 const IGNORED_BLOCKS: readonly [string, string][] = [
     ...PLAIN_COMMENTS,
     ['{% verbatim %}', '{% endverbatim %}'],
