@@ -433,7 +433,7 @@ suite('Incremental Typing: Auto-Rename Tag', () => {
             doc.lineAt(doc.lineCount - 1).range.end,
         );
         await editor.edit(b => b.replace(fullRange, initialContent));
-        // Wait for the auto-rename debounce to drain on the reset edit.
+        // Let auto-rename take the reset text as its snapshot.
         await new Promise(r => setTimeout(r, 200));
 
         // Insert 'x' right after "button" via editor.edit — `type` command
@@ -442,8 +442,7 @@ suite('Incremental Typing: Auto-Rename Tag', () => {
         // edit-driven insert triggers the same code path as user typing.
         const insertPos = new vscode.Position(0, 15);
         await editor.edit(b => b.insert(insertPos, 'x'));
-        // Auto-rename debounce is 40ms; give it room plus a margin for the
-        // counterpart-edit await chain.
+        // Give the counterpart edit room to land.
         await new Promise(r => setTimeout(r, 1500));
 
         const updated = editor.document.getText();

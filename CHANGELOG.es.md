@@ -15,6 +15,10 @@ Este proyecto sigue [Keep a Changelog](https://keepachangelog.com/es/1.1.0/) y [
   - `djangoCottonProps.dynamicAttr.showExpressionHint` → `cottonProps.dynamicAttr.showExpressionHint`
   - `djangoCottonProps.diagnostics.missingDescription.severity` → `cottonProps.diagnostics.missingDescription.severity`
 
+### Corregido
+
+- **El auto-renombrado ya no reescribe la etiqueta equivocada.** Al renombrar una etiqueta de Cotton, su otra mitad solo se sincroniza si las dos formaban una pareja clara antes de empezar a escribir. Escribir una etiqueta nueva dentro de un padre, renombrar una etiqueta cruzada o huérfana, renombrar una etiqueta cuya pareja queda partida por un `{% if %}` de Django o tener un `>` dentro del valor de un atributo ya no toca el cierre de otra etiqueta. Deshacer restaura las dos mitades en un solo paso.
+
 ## [1.0.0] — 17/09/2026
 
 Primera versión pública — una suite completa de IntelliSense, validación y utilidades para componentes de [Django Cotton](https://django-cotton.com/) en VS Code.

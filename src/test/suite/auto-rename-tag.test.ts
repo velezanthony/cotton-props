@@ -9,9 +9,10 @@ function fixturePath(relativePath: string): string {
     return path.join(vscode.workspace.workspaceFolders![0].uri.fsPath, relativePath);
 }
 
-// ── Auto Rename Tag (stateless redesign) ──
-// The stateless approach checks if opening/closing names match on every change.
-// No global state — works with rapid typing, bulk edits, and held backspace.
+// ── Auto Rename Tag ──
+// Each document keeps a snapshot of its text before the last edit, and a rename
+// is synced only if the edited tag had a clear partner in that snapshot. These
+// first two tests drive it through a file on disk; the pairing rules come next.
 
 suite('AutoRenameTag', () => {
 
@@ -79,5 +80,312 @@ suite('AutoRenameTag', () => {
             updated.includes('<c-atoms.icon'),
             `Opening tag should sync to icon. Got:\n${updated}`
         );
+    });
+});
+
+// ── Pairing rules: what auto-rename does ────────────────────────────────────
+//
+// Rule: if the pair was CLEAR before the edit, a renamed name is copied to its
+// partner; if it was not, nothing but the edited name changes. "Before the
+// edit" is a snapshot of the previous document state — the edited text alone
+// cannot say whether the pair was clear, because the edit may be what broke it.
+//
+// These run on untitled documents so each test starts from exactly its own text.
+
+suite('AutoRenameTag: pairing rules', () => {
+
+    /** Time for the extension to see the change and for its counterpart edit to land. */
+    const SETTLE = 500;
+    const STEP = 150;
+    const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+
+    // VS Code's own HTML support closes a tag when `>` is typed, which would add
+    // a `</c-button>` the tests did not ask for. It is not what is under test.
+    let autoClosing: boolean | undefined;
+    suiteSetup(async () => {
+        const html = vscode.workspace.getConfiguration('html');
+        autoClosing = html.inspect<boolean>('autoClosingTags')?.globalValue;
+        await html.update('autoClosingTags', false, vscode.ConfigurationTarget.Global);
+    });
+    suiteTeardown(async () => {
+        await vscode.workspace.getConfiguration('html')
+            .update('autoClosingTags', autoClosing, vscode.ConfigurationTarget.Global);
+    });
+
+    teardown(async () => {
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    });
+
+    async function open(content: string): Promise<vscode.TextEditor> {
+        const doc = await vscode.workspace.openTextDocument({ content, language: 'html' });
+        const editor = await vscode.window.showTextDocument(doc);
+        // Let the extension take its snapshot of the untouched document.
+        await sleep(300);
+        return editor;
+    }
+
+    function range(editor: vscode.TextEditor, offset: number, length: number): vscode.Range {
+        return new vscode.Range(editor.document.positionAt(offset), editor.document.positionAt(offset + length));
+    }
+
+    /** Offset of the `n`-th (0-based) occurrence of `needle`. */
+    function at(editor: vscode.TextEditor, needle: string, n = 0): number {
+        let i = -1;
+        for (let k = 0; k <= n; k++) {
+            i = editor.document.getText().indexOf(needle, i + 1);
+            assert.ok(i !== -1, `could not find occurrence ${n} of ${JSON.stringify(needle)}`);
+        }
+        return i;
+    }
+
+    /** Replace `length` characters at `offset` the way typing does: no undo stop after. */
+    async function type(editor: vscode.TextEditor, offset: number, length: number, text: string): Promise<void> {
+        await editor.edit(
+            b => b.replace(range(editor, offset, length), text),
+            { undoStopBefore: true, undoStopAfter: false },
+        );
+    }
+
+    /** What a paste does to the document: replace a range, with an undo stop on each side. */
+    async function paste(editor: vscode.TextEditor, offset: number, length: number, text: string): Promise<void> {
+        await editor.edit(b => b.replace(range(editor, offset, length), text), { undoStopBefore: true, undoStopAfter: true });
+    }
+
+    async function rename(editor: vscode.TextEditor, offset: number, length: number, text: string): Promise<string> {
+        await type(editor, offset, length, text);
+        await sleep(SETTLE);
+        return editor.document.getText();
+    }
+
+    // ── The pair stays in step ──
+
+    test('H1: renaming the opening renames the closing', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>Hola</c-card>');
+        assert.strictEqual(await rename(editor, 3, 4, 'panel'), '<c-panel>Hola</c-panel>');
+    });
+
+    test('H1: it stays in step letter by letter, typing and deleting', async function () {
+        this.timeout(15000);
+        const editor = await open('<c-card>Hola</c-card>');
+
+        await type(editor, 7, 0, 'x'); await sleep(STEP);
+        assert.strictEqual(editor.document.getText(), '<c-cardx>Hola</c-cardx>');
+        await type(editor, 8, 0, 'y'); await sleep(STEP);
+        assert.strictEqual(editor.document.getText(), '<c-cardxy>Hola</c-cardxy>');
+        await type(editor, 8, 1, ''); await sleep(STEP);
+        assert.strictEqual(editor.document.getText(), '<c-cardx>Hola</c-cardx>');
+        await type(editor, 7, 1, ''); await sleep(STEP);
+        assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
+    });
+
+    test('H2: renaming the closing renames the opening', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>Hola</c-card>');
+        assert.strictEqual(await rename(editor, at(editor, '</c-card>') + 4, 4, 'panel'), '<c-panel>Hola</c-panel>');
+    });
+
+    test('H2b: only the two names change — attributes, content and nested tags do not', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-button variant="primary">Guardar <c-icon name="ok" /></c-button>');
+        assert.strictEqual(
+            await rename(editor, 3, 'button'.length, 'link'),
+            '<c-link variant="primary">Guardar <c-icon name="ok" /></c-link>',
+        );
+    });
+
+    test('H2b: a nested tag with the same name keeps its own pair', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-box><c-box>x</c-box></c-box>');
+        assert.strictEqual(
+            await rename(editor, 3, 3, 'row'),
+            '<c-row><c-box>x</c-box></c-row>',
+        );
+    });
+
+    test('I1: deleting the whole name and typing another keeps the pair in step', async function () {
+        this.timeout(20000);
+        const editor = await open('<c-card>Hola</c-card>');
+        // Backspace down to `<c->`, which is not a tag, then type the new name.
+        for (let offset = 6; offset >= 3; offset--) {
+            await type(editor, offset, 1, ''); await sleep(STEP);
+        }
+        let offset = 3;
+        for (const ch of 'panel') {
+            await type(editor, offset++, 0, ch); await sleep(STEP);
+        }
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
+    });
+
+    // ── Typing a new tag is not renaming ──
+
+    test('D1: a tag being typed inside a pair does not touch the closing', async function () {
+        this.timeout(15000);
+        const editor = await open('<c-card>\n  \n</c-card>');
+        let offset = at(editor, '  \n') + 2;
+        for (const ch of '<c-b') {
+            await type(editor, offset++, 0, ch);
+            await sleep(STEP);
+        }
+        assert.strictEqual(editor.document.getText(), '<c-card>\n  <c-b\n</c-card>');
+    });
+
+    test('D1: …even with more markup after the insertion point', async function () {
+        this.timeout(15000);
+        // A later `>` (here the <p>) used to be read as the end of the half-typed
+        // tag, which put the parent's closing "inside" it and renamed it.
+        const editor = await open('<c-card>\n  \n  <p>x</p>\n</c-card>');
+        let offset = at(editor, '  \n') + 2;
+        for (const ch of '<c-b') {
+            await type(editor, offset++, 0, ch);
+            await sleep(STEP);
+        }
+        assert.strictEqual(editor.document.getText(), '<c-card>\n  <c-b\n  <p>x</p>\n</c-card>');
+    });
+
+    test('H3: finishing a new tag by hand leaves the parent closing intact', async function () {
+        this.timeout(15000);
+        const editor = await open('<c-card>\n  \n</c-card>');
+        let offset = at(editor, '  \n') + 2;
+        for (const ch of '<c-button>') {
+            await type(editor, offset++, 0, ch);
+            await sleep(STEP);
+        }
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-card>\n  <c-button>\n</c-card>');
+    });
+
+    // ── No clear pair: only the edited name changes ──
+
+    test('D2: renaming an orphan opening does not touch the closing of its parent', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>\n  <c-button>\n</c-card>');
+        assert.strictEqual(
+            await rename(editor, at(editor, 'button'), 'button'.length, 'link'),
+            '<c-card>\n  <c-link>\n</c-card>',
+        );
+    });
+
+    test('D3: renaming an unclosed opening has nothing to sync', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>texto');
+        assert.strictEqual(await rename(editor, 3, 4, 'panel'), '<c-panel>texto');
+    });
+
+    test('D4: renaming an orphan closing has nothing to sync', async function () {
+        this.timeout(10000);
+        const editor = await open('texto</c-card>');
+        assert.strictEqual(await rename(editor, at(editor, 'card'), 4, 'panel'), 'texto</c-panel>');
+    });
+
+    test('H4: renaming an orphan in the middle leaves the parent pair alone', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card><c-row></c-card>');
+        assert.strictEqual(
+            await rename(editor, at(editor, 'row'), 3, 'col'),
+            '<c-card><c-col></c-card>',
+        );
+    });
+
+    test('H4: crossed tags — renaming one does not drag the other', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-a><c-b></c-a></c-b>');
+        assert.strictEqual(
+            await rename(editor, at(editor, 'b'), 1, 'x'),
+            '<c-a><c-x></c-a></c-b>',
+        );
+    });
+
+    test('E2: a parent pair with an orphan inside still renames normally', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card><c-row></c-card>');
+        assert.strictEqual(await rename(editor, 3, 4, 'panel'), '<c-panel><c-row></c-panel>');
+    });
+
+    test('H9: names that already disagreed before the edit stay independent', async function () {
+        this.timeout(10000);
+        // Not a pair at all (a ≠ b): renaming a must not rewrite </c-b>.
+        const editor = await open('<c-a>x</c-b>');
+        assert.strictEqual(await rename(editor, 3, 1, 'c'), '<c-c>x</c-b>');
+    });
+
+    test('H9: a pair split by a Django branch is not a pair, whatever the names', async function () {
+        this.timeout(10000);
+        const editor = await open('{% if a %}<c-x>{% endif %}…</c-x>');
+        assert.strictEqual(
+            await rename(editor, at(editor, '<c-x>') + 3, 1, 'y'),
+            '{% if a %}<c-y>{% endif %}…</c-x>',
+        );
+    });
+
+    // ── Other ways of changing a name ──
+
+    test('H5: pasting over the name renames the pair', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>Hola</c-card>');
+        // A paste reaches the document as one replacement of the selection, which
+        // is what this makes. The paste command itself reads the OS clipboard,
+        // which a headless test host does not reliably share with the extension.
+        await paste(editor, 3, 4, 'panel');
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
+    });
+
+    test('H5: pasting a whole block that brings its own tags touches nothing else', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>\n  \n</c-card>');
+        await paste(editor, at(editor, '  \n') + 2, 0, '<c-badge>Ok</c-badge><c-x>1</c-y>');
+        await sleep(SETTLE);
+        assert.strictEqual(
+            editor.document.getText(),
+            '<c-card>\n  <c-badge>Ok</c-badge><c-x>1</c-y>\n</c-card>',
+        );
+    });
+
+    test('H5: undo and redo never trigger a rename of their own', async function () {
+        this.timeout(15000);
+        const editor = await open('<c-card>Hola</c-card>');
+        await rename(editor, 3, 4, 'panel');
+
+        await vscode.commands.executeCommand('undo');
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
+
+        await vscode.commands.executeCommand('redo');
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
+    });
+
+    test('H6: one undo reverts the edit and its sync together', async function () {
+        this.timeout(15000);
+        const editor = await open('<c-card>Hola</c-card>');
+        assert.strictEqual(await rename(editor, 3, 4, 'panel'), '<c-panel>Hola</c-panel>');
+
+        await vscode.commands.executeCommand('undo');
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
+    });
+
+    test('H7: dropping the c- prefix does not sync, and leaves a closing orphan', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>Hola</c-card>');
+        assert.strictEqual(await rename(editor, 1, 'c-card'.length, 'div'), '<div>Hola</c-card>');
+    });
+
+    test('H8: each cursor is treated on its own', async function () {
+        this.timeout(10000);
+        const editor = await open('<c-card>1</c-card>\n<c-card>2</c-card>');
+        const first = at(editor, 'card', 0);
+        const second = at(editor, 'card', 2);
+        await editor.edit(
+            b => {
+                b.replace(range(editor, first, 4), 'panel');
+                b.replace(range(editor, second, 4), 'panel');
+            },
+            { undoStopBefore: true, undoStopAfter: false },
+        );
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-panel>1</c-panel>\n<c-panel>2</c-panel>');
     });
 });

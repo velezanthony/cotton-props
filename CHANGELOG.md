@@ -15,6 +15,10 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
   - `djangoCottonProps.dynamicAttr.showExpressionHint` → `cottonProps.dynamicAttr.showExpressionHint`
   - `djangoCottonProps.diagnostics.missingDescription.severity` → `cottonProps.diagnostics.missingDescription.severity`
 
+### Fixed
+
+- **Auto-rename no longer rewrites the wrong tag.** Renaming a Cotton tag now syncs its other half only when the two were a clear pair before you started typing. Typing a new tag inside a parent, renaming a crossed or orphan tag, renaming a tag whose pair is split by a Django `{% if %}`, or having a `>` inside an attribute value no longer touches another tag's closing. Undo restores both halves in a single step.
+
 ## [1.0.0] — 2026-09-17
 
 First public release — a complete IntelliSense, validation, and tooling suite for [Django Cotton](https://django-cotton.com/) components in VS Code.
