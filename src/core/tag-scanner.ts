@@ -406,10 +406,13 @@ export interface TagToken {
     partner: number;
 }
 
-/** Matches the head of an opening or closing tag. Case-sensitive on purpose:
- *  Cotton only recognises lowercase `c-`, so `<C-Card>` is plain HTML. */
+/** Matches the head of an opening or closing tag, capturing the `c-` prefix as
+ *  written. Case-sensitive on purpose: Cotton only recognises lowercase `c-`, so
+ *  `<C-Card>` is plain HTML. The one exception is `c-vars`, a reserved word that
+ *  cannot be anything else: `scanCottonTags` accepts `<C-vars>` and `<c-VARS>`
+ *  as that tag misspelled instead of leaving it as invisible HTML. */
 function pairingHeadRe(): RegExp {
-    return /<(\/?)c-([\w.-]+)/g;
+    return /<(\/?)([cC]-)([\w.-]+)/g;
 }
 
 /** Where a closing tag ends: optional whitespace — a newline included — then `>`.
@@ -448,8 +451,15 @@ export function scanCottonTags(text: string): TagToken[] {
         while (skipAt < skip.length && skip[skipAt][1] <= m.index) { skipAt++; }
         if (skipAt < skip.length && m.index >= skip[skipAt][0]) { continue; }
 
-        const name = m[2];
+        let name = m[3];
         if (!isValidTagName(name)) { continue; }
+
+        // Only an opening `c-vars` is forgiven its capitals; the name is then
+        // normalised so callers see `vars` and treat it as self-closing, like
+        // any `<c-vars>`.
+        const misspelledVars = m[1] !== '/' && name.toLowerCase() === 'vars';
+        if (m[2] === 'C-' && !misspelledVars) { continue; }
+        if (misspelledVars) { name = 'vars'; }
 
         const nameStart = m.index + m[0].length - name.length;
         const nameEnd = m.index + m[0].length;

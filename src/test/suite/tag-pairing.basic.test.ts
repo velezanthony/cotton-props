@@ -235,6 +235,21 @@ suite('tag-pairing: I pairing decisions', () => {
         assert.deepStrictEqual(kindsOf(text), ['self', 'close']);
     });
 
+    test('I6: misspelled c-vars (capitals) is still a self-closing vars token', () => {
+        for (const text of ['<c-VARS title="x">', '<C-vars title="x" />', '<C-VARS title="x">']) {
+            const tokens = expectPairs(text, 1, []);
+            assert.strictEqual(tokens[0].kind, 'self', text);
+            assert.strictEqual(tokens[0].name, 'vars', text);
+            assert.strictEqual(text.substring(tokens[0].start, tokens[0].end), text);
+        }
+    });
+
+    test('I6: the capitals exception is only for vars — <C-Card> stays HTML, <c-Card> keeps its name', () => {
+        expectNoTags('<C-Card>x</C-Card>');
+        expectNoTags('<C-card />');
+        assert.strictEqual(scanCottonTags('<c-Card />')[0].name, 'Card');
+    });
+
     test('I16: an opening cut short by another tag is not a token', () => {
         expectNoTags('<c-a x="1" <p>texto</p>');
     });
