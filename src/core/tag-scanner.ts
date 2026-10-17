@@ -301,10 +301,10 @@ const PLAIN_COMMENTS: readonly [string, string][] = [
 /**
  * Find every `<c-NAME ...>` opening tag in `text`, quote- and Django-aware.
  *
- * Supersedes scanning with `cottonTagOpenRe()` for any caller that then reads
- * attributes: that regex's `[^>]*?` body silently truncates at the first `>`
- * inside a value, which is exactly what let JavaScript identifiers leak out of
- * `x-data`-style attributes and be reported as props.
+ * Any caller that reads attributes should start here, not from a regex: a
+ * `[^>]*?` tag body silently truncates at the first `>` inside a value, which is
+ * exactly what let JavaScript identifiers leak out of `x-data`-style attributes
+ * and be reported as props.
  *
  * These are the heads `lexTemplate` reads, so what is not a tag for pairing is
  * not a usage either: comments, script/style text, verbatim, values, Django

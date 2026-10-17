@@ -19,24 +19,6 @@
  */
 
 /**
- * Opening tag for any Cotton component: `<c-NAME [attrs] [/]>`.
- *
- * Capture groups:
- *   [1] — tag name (e.g. `atoms.button`, `component`, `vars`)
- *   [2] — attribute string with its leading whitespace (`` if no attrs)
- *   [3] — `'/'` when self-closing, `undefined` otherwise
- *
- * Built-in tags (`vars`, `slot`, `component`) are matched by this same
- * pattern — callers that want to skip them check `BUILTIN_TAGS.includes(name)`.
- */
-export function cottonTagOpenRe(): RegExp {
-    // The attrs body uses `[^>]*?` (non-greedy) so the trailing `\s*(\/)?`
-    // can claim the leading `/` of a self-closing tag. A greedy body would
-    // swallow the `/` and group [3] would always be `undefined`.
-    return /<c-([\w.-]+)((?:\s[^>]*?)?)\s*(\/)?>/g;
-}
-
-/**
  * Opening tag for the `<c-component>` dispatcher specifically.
  *
  * Capture groups:
