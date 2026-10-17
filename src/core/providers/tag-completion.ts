@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import { BUILTIN_COMPLETIONS, EXTENSION_NAME } from '../constants';
+import { BUILTIN_COMPLETIONS, COMMANDS, EXTENSION_NAME } from '../constants';
 import { scanComponents, getCachedProps } from '../scanner';
 import { formatPropSummary } from '../formatting';
 import { isInsideAttributeValue } from '../helpers';
-import { findPartner, findTagEnd, scanCottonTags } from '../tag-scanner';
+import { findTagEnd } from '../tag-scanner';
 
 export class TagCompletionProvider implements vscode.CompletionItemProvider {
     provideCompletionItems(document: vscode.TextDocument, position: vscode.Position): vscode.CompletionItem[] | undefined {
@@ -43,45 +43,23 @@ export class TagCompletionProvider implements vscode.CompletionItemProvider {
             const replaceEnd = new vscode.Position(position.line, position.character + rightExtra);
             const replaceRange = new vscode.Range(replaceStart, replaceEnd);
 
-            // Rename only when the tag being completed has a clear partner, found
-            // by exact name through the same pairing auto-rename uses.
-            // A `>` after the name proves nothing: `<c-butto|>` inside a card is a
-            // new tag, and the only closing in sight belongs to the card.
-            // Otherwise create. Pairing is textual, so a misspelled or unknown name
-            // still renames as long as its closing is spelled the same.
-            let partnerNameRange: vscode.Range | undefined;
-            // Where an existing opening tag ends: its `>` is reused, never duplicated.
-            let existingTagEnd: ReturnType<typeof findTagEnd>;
-            if (isAngle) {
-                const fullText = document.getText();
-                const nameStart = document.offsetAt(replaceStart) + '<c-'.length;
-                const nameEnd = document.offsetAt(replaceEnd);
-                const tokens = scanCottonTags(fullText);
-                const idx = tokens.findIndex(t => t.kind === 'open' && t.nameStart === nameStart && t.nameEnd === nameEnd);
-                const partner = idx === -1 ? undefined : findPartner(tokens, idx);
-                if (partner) {
-                    partnerNameRange = new vscode.Range(
-                        document.positionAt(partner.nameStart),
-                        document.positionAt(partner.nameEnd),
-                    );
-                }
-                existingTagEnd = findTagEnd(fullText, nameEnd);
-            }
-            const rename = partnerNameRange !== undefined;
-            const gtPosition = existingTagEnd ? document.positionAt(existingTagEnd.gt + 1) : undefined;
-
-            // Create over an existing `>` keeps the author's attributes and only
-            // adds the closing after it. A self-closing tag has none to add.
-            const closingAfterTag = (tag: string): vscode.TextEdit[] =>
-                gtPosition && !existingTagEnd!.selfClosing
-                    ? [vscode.TextEdit.insert(gtPosition, `</c-${tag}>`)]
-                    : [];
-            const edits = (tag: string, selfClosingBuiltin = false): vscode.TextEdit[] | undefined => {
-                if (rename) { return [vscode.TextEdit.replace(partnerNameRange!, tag)]; }
-                if (selfClosingBuiltin) { return undefined; }
-                const added = closingAfterTag(tag);
-                return added.length ? added : undefined;
-            };
+            // Over an existing opening tag (its `>` already written) the item
+            // replaces the NAME and nothing else, and leaves the rest to run once
+            // it is in: auto-rename renames the partner, as for any other name
+            // change, and `closeCompletedTag` adds a closing only if the tag has
+            // none. Deciding rename-or-create here would be deciding too early:
+            // the list is requested while the name is half-deleted (`<c-atoms.`
+            // is not a valid name, so no pairing can see it), while auto-rename
+            // may still be bringing the closing in step, and VS Code keeps
+            // filtering this same list as the user types.
+            // Without a `>` the tag is being written from scratch: the snippet
+            // writes the whole empty pair at once.
+            const existingTag = isAngle && findTagEnd(document.getText(), document.offsetAt(replaceEnd)) !== undefined;
+            const closeAfter = (tag: string): vscode.Command => ({
+                title: 'Close the completed tag',
+                command: COMMANDS.CLOSE_COMPLETED_TAG,
+                arguments: [document.uri.toString(), tag],
+            });
 
             const items: vscode.CompletionItem[] = [];
 
@@ -91,10 +69,12 @@ export class TagCompletionProvider implements vscode.CompletionItemProvider {
                     { label: `${prefix}${b.tag}`, description: `${EXTENSION_NAME} built-in` },
                     vscode.CompletionItemKind.Keyword
                 );
-                item.insertText = rename || gtPosition
-                    ? `${prefix}${b.tag}`
-                    : new vscode.SnippetString(b.snippet);
-                item.additionalTextEdits = edits(b.tag, b.snippet.endsWith('/>'));
+                if (existingTag) {
+                    item.insertText = `${prefix}${b.tag}`;
+                    item.command = closeAfter(b.tag);
+                } else {
+                    item.insertText = new vscode.SnippetString(b.snippet);
+                }
                 item.range = replaceRange;
                 item.filterText = `${prefix}${b.tag}`;
                 item.sortText = `0_${b.tag}`;
@@ -108,10 +88,12 @@ export class TagCompletionProvider implements vscode.CompletionItemProvider {
                     { label: `${prefix}${c.tag}`, description: EXTENSION_NAME },
                     vscode.CompletionItemKind.Module
                 );
-                item.insertText = rename || gtPosition
-                    ? `<c-${c.tag}`
-                    : new vscode.SnippetString(`<c-${c.tag}$1>$0</c-${c.tag}>`);
-                item.additionalTextEdits = edits(c.tag);
+                if (existingTag) {
+                    item.insertText = `<c-${c.tag}`;
+                    item.command = closeAfter(c.tag);
+                } else {
+                    item.insertText = new vscode.SnippetString(`<c-${c.tag}$1>$0</c-${c.tag}>`);
+                }
                 item.range = replaceRange;
                 item.filterText = `${prefix}${c.tag}`;
                 item.sortText = `1_${c.tag}`;

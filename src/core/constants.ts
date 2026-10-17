@@ -49,6 +49,9 @@ export const COMMANDS = {
     WRAP_WITH_COMPONENT: 'cotton.wrapWithComponent',
     EXTRACT_COMPONENT: 'cotton.extractComponent',
     FIND_EXTRACTABLE_PATTERNS: 'cotton.findExtractablePatterns',
+    /** Internal: run by tag completion items after they are applied; contributed
+     *  to no menu or palette. */
+    CLOSE_COMPLETED_TAG: 'cotton.closeCompletedTag',
 } as const;
 
 /** Context-key IDs we drive via `vscode.commands.executeCommand('setContext', ...)`. */

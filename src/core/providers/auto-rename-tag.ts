@@ -117,6 +117,33 @@ function handleChange(e: vscode.TextDocumentChangeEvent): void {
     snap.queue = snap.queue.then(() => run(document, snap, job));
 }
 
+/**
+ * Resolves once every sync planned for `document` so far has landed (or given
+ * up). A feature that edits a tag after auto-rename has had its say, such as a
+ * completion that closes the tag it just named, waits on this first.
+ */
+export async function whenSettled(document: vscode.TextDocument): Promise<void> {
+    const snap = snapshots.get(document.uri.toString());
+    if (!snap) { return; }
+    // A sync that lands can be followed by another one queued meanwhile.
+    let queue: Promise<void>;
+    do {
+        queue = snap.queue;
+        await queue;
+    } while (queue !== snap.queue);
+}
+
+/**
+ * Whether auto-rename is keeping the name at `offset` in step with a partner:
+ * the pair it remembers while a name passes through states that are not valid
+ * names (`<c-atoms.`), where no scan can see the pair any more.
+ */
+export function isPaired(document: vscode.TextDocument, offset: number): boolean {
+    const memory = snapshots.get(document.uri.toString())?.memory;
+    if (!memory) { return false; }
+    return [memory.edited, memory.partner].some(([start, end]) => offset >= start && offset <= end);
+}
+
 /** The editor showing `document`, preferring the one the user is typing in. */
 function editorFor(document: vscode.TextDocument): vscode.TextEditor | undefined {
     const active = vscode.window.activeTextEditor;

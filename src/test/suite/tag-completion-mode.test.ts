@@ -1,16 +1,18 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 
-// Tag completion has two modes when a component is chosen with Tab:
+// Tag completion has two outcomes when a component is chosen with Tab:
 //   rename — the tag already exists: change its name and its partner's, nothing else;
 //   create — it does not: write `<c-NAME></c-NAME>`, empty.
 //
 // The mode used to be decided by whether a `>` followed the cursor, and the
 // closing tag was found without looking at names. `<c-butto|>` inside a card
 // therefore "renamed" the card's own closing tag. The rule now: rename ONLY
-// when the tag has a clear partner; otherwise create. The
-// completion never writes content between the tags — it cannot know what a
-// component takes.
+// when the tag has a clear partner; otherwise create. Which one it is gets
+// decided after the name is in, not when the list is requested: the item only
+// replaces the name, auto-rename renames the partner, and the item's command
+// closes the tag if it still has no partner. The completion never writes
+// content between the tags — it cannot know what a component takes.
 
 suite('Tag completion: rename or create', () => {
 
@@ -21,6 +23,8 @@ suite('Tag completion: rename or create', () => {
     function labelOf(item: vscode.CompletionItem): string {
         return typeof item.label === 'string' ? item.label : item.label.label;
     }
+
+    const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
     /** A snippet as the plain text the editor would end up with. */
     function plain(insert: string | vscode.SnippetString | undefined, fallback: string): string {
@@ -33,8 +37,9 @@ suite('Tag completion: rename or create', () => {
 
     /**
      * Opens `marked` (the cursor is the `|`), asks for completions the way the
-     * editor does, picks `tag`, and returns the document text after accepting it:
-     * the item's own edit plus every additional edit, exactly what Tab applies.
+     * editor does, picks `tag`, and returns the document text after accepting it
+     * the way Tab does: the item's edit, with the cursor left after it, then the
+     * item's command, then whatever auto-rename does with the change.
      */
     async function accept(marked: string, tag: string): Promise<string> {
         const cursor = marked.indexOf('|');
@@ -42,26 +47,30 @@ suite('Tag completion: rename or create', () => {
         const content = marked.replace('|', '');
 
         const doc = await vscode.workspace.openTextDocument({ content, language: 'html' });
-        await vscode.window.showTextDocument(doc);
+        const editor = await vscode.window.showTextDocument(doc);
+        // Let auto-rename take its snapshot of the untouched document.
+        await sleep(300);
 
         const list = await vscode.commands.executeCommand<vscode.CompletionList>(
             'vscode.executeCompletionItemProvider', doc.uri, doc.positionAt(cursor), '<',
         );
         const item = list.items.find(i => labelOf(i) === `<c-${tag}`);
         assert.ok(item, `expected a completion for c-${tag}; got ${list.items.map(labelOf).filter(l => l.includes('c-')).slice(0, 8)}`);
+        assert.strictEqual(item!.additionalTextEdits, undefined, 'the item edits nothing but the name');
 
         const raw = item!.range as vscode.Range | { inserting: vscode.Range; replacing: vscode.Range };
         const range = raw instanceof vscode.Range ? raw : raw.replacing;
-        const edits = [
-            { start: doc.offsetAt(range.start), end: doc.offsetAt(range.end), text: plain(item!.insertText, labelOf(item!)) },
-            ...(item!.additionalTextEdits ?? []).map(e => ({
-                start: doc.offsetAt(e.range.start), end: doc.offsetAt(e.range.end), text: e.newText,
-            })),
-        ].sort((a, b) => b.start - a.start);
+        const text = plain(item!.insertText, labelOf(item!));
+        const start = doc.offsetAt(range.start);
+        await editor.edit(b => b.replace(range, text), { undoStopBefore: true, undoStopAfter: false });
+        const end = doc.positionAt(start + text.length);
+        editor.selection = new vscode.Selection(end, end);
 
-        let text = content;
-        for (const e of edits) { text = text.substring(0, e.start) + e.text + text.substring(e.end); }
-        return text;
+        if (item!.command) {
+            await vscode.commands.executeCommand(item!.command.command, ...(item!.command.arguments ?? []));
+        }
+        await sleep(500);
+        return doc.getText();
     }
 
     test('H2c: finishing a half-renamed tag with Tab renames both names', async function () {

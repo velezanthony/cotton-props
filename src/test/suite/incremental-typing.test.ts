@@ -163,7 +163,7 @@ suite('Incremental Typing: Tag Completion', () => {
         }
     });
 
-    test('rename mode completion includes additionalTextEdits for closing tag', async function () {
+    test('over an existing pair the completion replaces only the opening name', async function () {
         this.timeout(15000);
         const editor = await openClean(fixture);
 
@@ -179,16 +179,16 @@ suite('Incremental Typing: Tag Completion', () => {
         const buttonItem = result.items.find(i => getLabel(i).includes('atoms.button'));
         assert.ok(buttonItem, 'Should suggest atoms.button for rename');
 
-        // Should have additionalTextEdits to update closing tag
-        assert.ok(
-            buttonItem!.additionalTextEdits && buttonItem!.additionalTextEdits.length > 0,
-            'Rename completion should include additionalTextEdits for closing tag'
-        );
-
-        // The edit replaces only the name in </c-atoms.badge>, nothing around it
-        const closingEdit = buttonItem!.additionalTextEdits![0];
-        assert.strictEqual(closingEdit.newText, 'atoms.button');
-        assert.strictEqual(editor.document.getText(closingEdit.range), 'atoms.badge');
+        // The closing is auto-rename's to follow, once the name is in: the item
+        // itself carries no edit for it.
+        assert.strictEqual(buttonItem!.additionalTextEdits, undefined);
+        assert.strictEqual(buttonItem!.insertText, '<c-atoms.button');
+        const range = buttonItem!.range instanceof vscode.Range
+            ? buttonItem!.range
+            : (buttonItem!.range as { replacing: vscode.Range }).replacing;
+        assert.strictEqual(editor.document.getText(range), '<c-atoms.badge');
+        // What runs after it only closes a tag that has no partner.
+        assert.strictEqual(buttonItem!.command?.command, 'cotton.closeCompletedTag');
     });
 
     test('built-in tags appear with c- prefix', async function () {
