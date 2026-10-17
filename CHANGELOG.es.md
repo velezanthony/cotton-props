@@ -18,6 +18,7 @@ Este proyecto sigue [Keep a Changelog](https://keepachangelog.com/es/1.1.0/) y [
 ### Corregido
 
 - **El auto-renombrado ya no reescribe la etiqueta equivocada.** Al renombrar una etiqueta de Cotton, su otra mitad solo se sincroniza si las dos formaban una pareja clara antes de empezar a escribir. Escribir una etiqueta nueva dentro de un padre, renombrar una etiqueta cruzada o huérfana, renombrar una etiqueta cuya pareja queda partida por un `{% if %}` de Django o tener un `>` dentro del valor de un atributo ya no toca el cierre de otra etiqueta. Deshacer restaura las dos mitades en un solo paso.
+- **Elegir otro componente con Tab sobre una etiqueta de apertura ya no reescribe el cierre del padre.** El autocompletado renombra las dos mitades solo si la etiqueta tiene una pareja clara; si no la tiene, crea un `<c-nombre></c-nombre>` vacío, conservando los atributos que ya hubieras escrito, y nunca toca un cierre existente.
 
 ## [1.0.0] — 17/09/2026
 

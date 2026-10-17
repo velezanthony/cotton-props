@@ -185,12 +185,10 @@ suite('Incremental Typing: Tag Completion', () => {
             'Rename completion should include additionalTextEdits for closing tag'
         );
 
-        // The edit should replace </c-atoms.badge> with </c-atoms.button>
+        // The edit replaces only the name in </c-atoms.badge>, nothing around it
         const closingEdit = buttonItem!.additionalTextEdits![0];
-        assert.ok(
-            closingEdit.newText.includes('</c-atoms.button>'),
-            `Closing tag edit should be </c-atoms.button>, got: ${closingEdit.newText}`
-        );
+        assert.strictEqual(closingEdit.newText, 'atoms.button');
+        assert.strictEqual(editor.document.getText(closingEdit.range), 'atoms.badge');
     });
 
     test('built-in tags appear with c- prefix', async function () {
