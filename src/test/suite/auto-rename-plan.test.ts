@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import {
-    mapEdits, mayTouchTagName, planRename, PlannedEdit, RenameMemory, TextChange,
+    mapEdits, mapMemory, mayTouchTagName, planRename, PlannedEdit, RenameMemory, TextChange,
 } from '../../core/auto-rename-plan';
 
 // Pure tests for the decision of what auto-rename edits. The editor-driven
@@ -15,18 +15,22 @@ function apply(text: string, changes: readonly TextChange[]): string {
     return out;
 }
 
+const asChanges = (edits: readonly PlannedEdit[]): TextChange[] =>
+    edits.map((e) => ({ rangeOffset: e.offset, rangeLength: e.length, text: e.text }));
+
 function applyEdits(text: string, edits: readonly PlannedEdit[]): string {
-    return apply(text, edits.map((e) => ({ rangeOffset: e.offset, rangeLength: e.length, text: e.text })));
+    return apply(text, asChanges(edits));
 }
 
-/** Plans one change, returns the document after the change and the sync. */
+/** Plans one change, returns the document after the change and the sync, and
+ *  the memory moved through the sync the way the shell does when it lands. */
 function step(
     text: string, change: TextChange, memory?: RenameMemory,
 ): { text: string; memory: RenameMemory | undefined; scanned: boolean } {
     const plan = planRename({ text }, [change], memory);
     return {
         text: applyEdits(apply(text, [change]), plan.edits),
-        memory: plan.memory,
+        memory: mapMemory(plan.memory, asChanges(plan.edits)),
         scanned: plan.tokens !== undefined,
     };
 }
@@ -165,6 +169,38 @@ suite('planRename', () => {
         assert.strictEqual(r.text, '<c-x>Hola</c-x>');
     });
 
+    test('I1: deleting back to a dot and accepting a completion over it keeps the pair', () => {
+        let text = '<c-molecules.card size="md">x</c-molecules.card>';
+        let memory: RenameMemory | undefined;
+        const end = '<c-molecules.card'.length;
+        for (let n = 1; n <= 'card'.length; n++) {
+            const r = step(text, { rangeOffset: end - n, rangeLength: 1, text: '' }, memory);
+            text = r.text;
+            memory = r.memory;
+        }
+        // `molecules.` is not a valid name, so only the memory carries the pair.
+        assert.strictEqual(text, '<c-molecules. size="md">x</c-molecules.>');
+        // A completion replaces the whole `<c-molecules.` it was asked for.
+        const r = step(text, { rangeOffset: 0, rangeLength: '<c-molecules.'.length, text: '<c-molecules.sidebar' }, memory);
+        assert.strictEqual(r.text, '<c-molecules.sidebar size="md">x</c-molecules.sidebar>');
+    });
+
+    test('I1: the memory stays valid while the sync of the previous keystroke has not landed', () => {
+        // A held Backspace: the second deletion is planned before the closing
+        // has received the first one.
+        const text0 = '<c-card>Hola</c-card>';
+        const first: TextChange = { rangeOffset: 6, rangeLength: 1, text: '' };
+        const p1 = planRename({ text: text0 }, [first], undefined);
+        assert.strictEqual(applyEdits(apply(text0, [first]), p1.edits), '<c-car>Hola</c-car>');
+
+        const text1 = apply(text0, [first]);
+        const second: TextChange = { rangeOffset: 5, rangeLength: 1, text: '' };
+        const p2 = planRename({ text: text1 }, [second], p1.memory);
+        // The second sync alone already brings the closing in step, whatever
+        // became of the first one.
+        assert.strictEqual(applyEdits(apply(text1, [second]), p2.edits), '<c-ca>Hola</c-ca>');
+    });
+
     test('I1: a change anywhere else forgets the remembered pair', () => {
         const text = '<c->Hola</c-c> ';
         const memory: RenameMemory = { edited: [3, 3], partner: [11, 12] };
@@ -231,5 +267,57 @@ suite('mapEdits', () => {
             mapEdits([{ offset: 2, length: 4, text: 'x' }], [{ rangeOffset: 3, rangeLength: 0, text: 'a' }]),
             [],
         );
+    });
+
+    test('an edit over exactly the range our own sync rewrote follows the new text', () => {
+        const edits: PlannedEdit[] = [{ offset: 2, length: 4, text: 'ca' }];
+        const sync: TextChange[] = [{ rangeOffset: 2, rangeLength: 4, text: 'car' }];
+        assert.deepStrictEqual(mapEdits(edits, sync, true), [{ offset: 2, length: 3, text: 'ca' }]);
+        // A user's edit over the same range is theirs: nothing follows it.
+        assert.deepStrictEqual(mapEdits(edits, sync), []);
+    });
+
+    test('I1: two syncs of one held Backspace land one after the other and the newer wins', () => {
+        // Both deletions were planned before either sync landed.
+        const text0 = '<c-card>Hola</c-card>';
+        const first: TextChange = { rangeOffset: 6, rangeLength: 1, text: '' };
+        const p1 = planRename({ text: text0 }, [first], undefined);
+        const text1 = apply(text0, [first]);
+        const second: TextChange = { rangeOffset: 5, rangeLength: 1, text: '' };
+        const p2 = planRename({ text: text1 }, [second], p1.memory);
+        let text = apply(text1, [second]);
+
+        const sync1 = asChanges(mapEdits(p1.edits, [second]));
+        text = apply(text, sync1);
+        const sync2 = asChanges(mapEdits(p2.edits, sync1, true));
+        text = apply(text, sync2);
+        assert.strictEqual(text, '<c-ca>Hola</c-ca>');
+
+        const memory = mapMemory(mapMemory(p2.memory, sync1), sync2);
+        assert.deepStrictEqual(memory, { edited: [3, 5], partner: [14, 16] });
+    });
+});
+
+suite('mapMemory', () => {
+
+    const memory: RenameMemory = { edited: [3, 7], partner: [15, 19] };
+
+    test('a sync that rewrites the partner resizes it and moves nothing before it', () => {
+        assert.deepStrictEqual(
+            mapMemory(memory, [{ rangeOffset: 15, rangeLength: 4, text: 'panel' }]),
+            { edited: [3, 7], partner: [15, 20] },
+        );
+    });
+
+    test('a sync before the edited name moves it', () => {
+        const closing: RenameMemory = { edited: [15, 19], partner: [3, 7] };
+        assert.deepStrictEqual(
+            mapMemory(closing, [{ rangeOffset: 3, rangeLength: 4, text: 'ab' }]),
+            { edited: [13, 17], partner: [3, 5] },
+        );
+    });
+
+    test('a change straddling either end forgets the pair', () => {
+        assert.strictEqual(mapMemory(memory, [{ rangeOffset: 14, rangeLength: 3, text: '' }]), undefined);
     });
 });

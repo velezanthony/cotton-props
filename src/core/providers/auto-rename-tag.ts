@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { isSupportedLanguage } from '../constants';
 import {
-    mapEdits, planRename, PlannedEdit, RenameMemory, TextChange,
+    mapEdits, mapMemory, planRename, PlannedEdit, RenameMemory, TextChange,
 } from '../auto-rename-plan';
 import { TagToken } from '../tag-scanner';
 
@@ -16,7 +16,6 @@ import { TagToken } from '../tag-scanner';
  *  user's. */
 interface Job {
     edits: PlannedEdit[];
-    memory: RenameMemory | undefined;
     running: boolean;
     expectedVersion: number;
 }
@@ -81,12 +80,14 @@ function handleChange(e: vscode.TextDocumentChangeEvent): void {
 
     const own = snap.jobs.find((j) => j.running && j.expectedVersion === document.version
         && sameEdits(j.edits, changes));
-    // Whatever was waiting to be applied has to follow the text it targets.
+    // Whatever was waiting to be applied has to follow the text it targets. A
+    // later sync of the partner our own edit just rewrote is still wanted: it
+    // carries a newer name.
     for (const job of snap.jobs) {
-        if (job !== own) { job.edits = mapEdits(job.edits, changes); }
+        if (job !== own) { job.edits = mapEdits(job.edits, changes, own !== undefined); }
     }
     if (own) {
-        snap.memory = own.memory;
+        snap.memory = mapMemory(snap.memory, changes);
         return;
     }
 
@@ -97,14 +98,21 @@ function handleChange(e: vscode.TextDocumentChangeEvent): void {
         return;
     }
 
-    // The remembered pair is in the coordinates our pending edit will produce; a
-    // keystroke that gets in before it lands makes that map meaningless.
-    if (snap.jobs.length > 0) { snap.memory = undefined; }
+    // The memory is kept in the coordinates of the document as it is, with any
+    // sync still pending, so a keystroke that gets in before that sync lands
+    // (a held Backspace) is planned like any other.
     const plan = planRename(prev, changes, snap.memory);
     snap.memory = plan.memory;
     if (plan.edits.length === 0) { return; }
 
-    const job: Job = { edits: plan.edits, memory: plan.memory, running: false, expectedVersion: -1 };
+    // A sync still waiting for the same name is out of date: this one carries
+    // the newer text, and applying both would only add an undo step.
+    for (const pending of snap.jobs) {
+        if (pending.running) { continue; }
+        pending.edits = pending.edits.filter((ed) =>
+            !plan.edits.some((p) => p.offset === ed.offset && p.length === ed.length));
+    }
+    const job: Job = { edits: plan.edits, running: false, expectedVersion: -1 };
     snap.jobs.push(job);
     snap.queue = snap.queue.then(() => run(document, snap, job));
 }
@@ -152,7 +160,6 @@ async function run(document: vscode.TextDocument, snap: Snapshot, job: Job): Pro
             // change handler has moved `job.edits` along, so try again with those
             // instead of applying the old offsets.
             if (applied) { return; }
-            job.memory = undefined;
         }
     } catch (err) {
         console.error('[Cotton] Auto-rename edit failed:', err);

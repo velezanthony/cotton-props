@@ -218,6 +218,23 @@ suite('AutoRenameTag: pairing rules', () => {
         assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
     });
 
+    test('I1: a held Backspace keeps the closing in step on its own', async function () {
+        this.timeout(20000);
+        const start = '<c-molecules.card variant="underline" size="md">\n'
+            + '  <c-atoms.badge>a</c-atoms.badge>\n'
+            + '</c-molecules.card>';
+        const editor = await open(start);
+        const end = editor.document.positionAt('<c-molecules.card'.length);
+        editor.selection = new vscode.Selection(end, end);
+        // Every deletion is sent before the sync of the one before it has
+        // landed, the way a key held down arrives.
+        const presses: Thenable<unknown>[] = [];
+        for (let i = 0; i < 'card'.length; i++) { presses.push(vscode.commands.executeCommand('deleteLeft')); }
+        await Promise.all(presses);
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), start.replace(/molecules\.card/g, 'molecules.'));
+    });
+
     // ── Typing a new tag is not renaming ──
 
     test('D1: a tag being typed inside a pair does not touch the closing', async function () {

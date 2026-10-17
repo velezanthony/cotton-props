@@ -30,7 +30,9 @@ export interface PlannedEdit {
 }
 
 /** The last clear pair, kept while its name is edited through invalid
- *  intermediate states. Both ranges are `[start, end)` over the current text. */
+ *  intermediate states. Both ranges are `[start, end)` over the current text:
+ *  the partner's range covers whatever it holds now, even while the sync that
+ *  will rewrite it is still on its way. */
 export interface RenameMemory {
     edited: readonly [number, number];
     partner: readonly [number, number];
@@ -38,7 +40,10 @@ export interface RenameMemory {
 
 export interface RenamePlan {
     edits: PlannedEdit[];
-    /** Offsets here already include the effect of `edits`. */
+    /** Offsets in the document after the change, BEFORE `edits` land: the sync
+     *  is applied later, possibly after more keystrokes, so the memory has to be
+     *  valid in the meantime. Move it through each later change with
+     *  `mapMemory`. */
     memory: RenameMemory | undefined;
     /** The scan of `prev`, if one was needed. The caller may cache it. */
     tokens: TagToken[] | undefined;
@@ -203,14 +208,7 @@ export function planRename(
         const editedStart = shift(only.edited[0], sorted, only.changes);
         const edited: [number, number] = [editedStart, editedStart + name.length];
         const partnerStart = shift(only.partner[0], sorted);
-        let partner: [number, number] = [partnerStart, partnerStart + only.partner[1] - only.partner[0]];
-        const own = edits[0];
-        if (own) {
-            // Our own replacement of the partner moves whatever lies after it.
-            const delta = own.text.length - own.length;
-            partner = [partner[0], partner[0] + own.text.length];
-            if (partner[0] < edited[0]) { edited[0] += delta; edited[1] += delta; }
-        }
+        const partner: [number, number] = [partnerStart, partnerStart + only.partner[1] - only.partner[0]];
         next = { edited, partner };
     }
 
@@ -221,22 +219,61 @@ export function planRename(
  * Moves planned edits through changes that happened after they were planned.
  * An edit that a change overlaps is dropped: it was computed for text that no
  * longer exists, and applying it blindly would damage whatever is there now.
+ *
+ * With `follow`, an edit whose range the change replaced exactly is kept on the
+ * replacement instead. That is how a later sync of the same partner outlives an
+ * earlier one landing first: both target the whole name, the newer text wins.
+ * Only our own syncs may be followed; a user's edit over the same range is the
+ * user's word and must not be overwritten.
  */
-export function mapEdits(edits: readonly PlannedEdit[], changes: readonly TextChange[]): PlannedEdit[] {
+export function mapEdits(
+    edits: readonly PlannedEdit[], changes: readonly TextChange[], follow = false,
+): PlannedEdit[] {
     const sorted = [...changes].sort((a, b) => a.rangeOffset - b.rangeOffset);
     const out: PlannedEdit[] = [];
     for (const e of edits) {
         const end = e.offset + e.length;
         let offset = e.offset;
+        let length = e.length;
         let hit = false;
         for (const c of sorted) {
             const cEnd = c.rangeOffset + c.rangeLength;
+            if (follow && c.rangeOffset === e.offset && cEnd === end) {
+                length = c.text.length;
+                break;
+            }
             if (cEnd <= e.offset) { offset += c.text.length - c.rangeLength; continue; }
             if (c.rangeOffset >= end) { break; }
             hit = true;
             break;
         }
-        if (!hit) { out.push({ offset, length: e.length, text: e.text }); }
+        if (!hit) { out.push({ offset, length, text: e.text }); }
     }
     return out;
+}
+
+/** `range` once `changes` (old coordinates) are applied. A change inside it,
+ *  ends included, resizes it; one that straddles an end loses it. */
+function mapRange(range: readonly [number, number], changes: readonly TextChange[]): [number, number] | undefined {
+    let end = range[1];
+    let delta = 0;
+    for (const c of [...changes].sort((a, b) => a.rangeOffset - b.rangeOffset)) {
+        const cEnd = c.rangeOffset + c.rangeLength;
+        const grow = c.text.length - c.rangeLength;
+        if (c.rangeOffset >= range[0] && cEnd <= range[1]) { end += grow; continue; }
+        if (cEnd <= range[0]) { delta += grow; continue; }
+        if (c.rangeOffset >= range[1]) { break; }
+        return undefined;
+    }
+    return [range[0] + delta, end + delta];
+}
+
+/** Moves the remembered pair through changes that are not the user's own
+ *  keystrokes: our syncs landing. Either range touched in a way that cannot be
+ *  followed forgets the pair. */
+export function mapMemory(memory: RenameMemory | undefined, changes: readonly TextChange[]): RenameMemory | undefined {
+    if (!memory) { return undefined; }
+    const edited = mapRange(memory.edited, changes);
+    const partner = mapRange(memory.partner, changes);
+    return edited && partner ? { edited, partner } : undefined;
 }
