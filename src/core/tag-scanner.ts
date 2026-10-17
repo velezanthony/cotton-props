@@ -288,14 +288,20 @@ export function isValidTagName(name: string): boolean {
     return VALID_TAG_NAME_RE.test(name);
 }
 
-/** Cotton annotations live inside `{# ... #}`, so a comment carrying one is a
+/** The opening of a Cotton annotation, capturing its reserved word. Cotton
+ *  annotations live inside `{# ... #}`, so a comment carrying one is a
  *  DEFINITION, not prose. Markup written inside it — `@trigger`'s HTML, a
  *  `description:` that names a component — is a real reference worth resolving,
- *  which is why annotation comments are not skipped. */
-const COTTON_ANNOTATION_RE = /^\{#\s*@(?:prop|description|slot|trigger|strict|ignore-unused)\b/;
+ *  which is why `commentRanges` never skips an annotation. `lexTemplate` is
+ *  stricter: it skips the switches and any annotation that does not close on
+ *  its own line.
+ *  Sticky: it is tried at one offset, where a `{#` was found. Whitespace may sit
+ *  between `{#` and the word, but nothing else: the word has to come FIRST. */
+const ANNOTATION_HEAD_RE = /\{#\s*@(prop|description|slot|trigger|strict|ignore-unused)\b/y;
 
 /** Comment forms whose contents are never Cotton code. `{# #}` is handled
- *  separately because it is also where annotations live. */
+ *  separately because it is also where annotations live. Only `commentRanges`
+ *  (and so `findCottonTags`) reads this; `lexTemplate` has its own list. */
 const PLAIN_COMMENTS: readonly [string, string][] = [
     ['<!--', '-->'],
     ['{% comment %}', '{% endcomment %}'],
@@ -306,7 +312,9 @@ const PLAIN_COMMENTS: readonly [string, string][] = [
  *
  * Ranges rather than blanking the text: offsets stay exactly as the caller sees
  * them with no second copy of the document, and `{% comment %}` — which
- * `blankComments()` does not cover — is handled here too.
+ * `blankComments()` does not cover — is handled here too. `findCottonTags` reads
+ * these; pairing goes through `lexTemplate`, which also knows raw text and
+ * attribute values.
  */
 function commentRanges(text: string): [number, number][] {
     const ranges: [number, number][] = [];
@@ -318,7 +326,8 @@ function commentRanges(text: string): [number, number][] {
             const close = text.indexOf('#}', i + 2);
             const end = close === -1 ? text.length : close + 2;
             // An annotation is a definition; only prose is skipped.
-            if (!COTTON_ANNOTATION_RE.test(text.substring(i, end))) { ranges.push([i, end]); }
+            ANNOTATION_HEAD_RE.lastIndex = i;
+            if (!ANNOTATION_HEAD_RE.test(text)) { ranges.push([i, end]); }
             i = end;
             continue;
         }
@@ -451,32 +460,148 @@ function closingTagEnd(text: string, from: number): number | undefined {
     return text[i] === '>' ? i + 1 : undefined;
 }
 
+/** What `lexTemplate` read out of a template. Everything is by offset into the
+ *  scanned text, so nothing is copied. */
+export interface TemplateLex {
+    /** Every Cotton tag, in source order, with `partner` still `-1`. */
+    tokens: TagToken[];
+    /** The scope each token was read in, by token index: `0` for the document,
+     *  `n` for the n-th annotation. Tags only pair inside their own scope. */
+    scopes: number[];
+    /** Django tags seen in the document scope, interleaved with the tokens. */
+    items: WalkItem[];
+    /** Half-open `[start, end)` ranges whose contents were NOT read as markup:
+     *  comments, `<script>`/`<style>` text, `{% verbatim %}`, broken annotations
+     *  and the quoted values of plain HTML tags. In source order. */
+    ignored: [number, number][];
+}
+
+/** Annotations that are a bare switch: there is no content to read. */
+const SWITCH_ANNOTATIONS: ReadonlySet<string> = new Set(['strict', 'ignore-unused']);
+
+/** Zones the lexer skips whole. `{% verbatim %}` is here and not in
+ *  `PLAIN_COMMENTS` because `findCottonTags` does not skip it. */
+const IGNORED_BLOCKS: readonly [string, string][] = [
+    ...PLAIN_COMMENTS,
+    ['{% verbatim %}', '{% endverbatim %}'],
+];
+
+/** `<script` or `<style` followed by a boundary, so `<scripted>` is not one. */
+const RAW_ELEMENT_RE = /<(script|style)(?=[\s/>])/iy;
+
+/** The head of a plain HTML tag: `<` or `</` and an ASCII letter. Anything else
+ *  after a `<` (`a < b`, `<3`) is text. */
+const HTML_HEAD_RE = /<\/?[A-Za-z][^\s/>{<"'=]*/y;
+
+/** Factories, for the same reason as `tagHeadRe`: a `/g` regex keeps a cursor. */
+function rawCloseRe(element: string): RegExp {
+    return new RegExp(`</${element}(?=[\\s/>])`, 'gi');
+}
+
 /**
- * Every Cotton tag in `text`, in source order, read in a single walk over the
- * text, with each tag's partner already resolved so `findPartner` is a lookup.
+ * Where a plain HTML tag ends, given the offset just past its name.
  *
- * What counts as a token: a head whose name is valid and whose `>` is found
- * (quote- and Django-aware, via `findTagEnd`). A tag still being typed has no
- * `>` yet and is not a token, so it cannot disturb the pairs around it. Nothing
- * inside a comment, a `{{ }}` or a `{% %}` is read as a tag: that is Django code
- * or prose, not markup.
+ * Why plain tags are read at all: their quoted values are text, so a
+ * `</c-card>` inside `title="…"` must not be taken for a tag. A quote opens a
+ * value only right after `=`: anywhere else it is stray punctuation, and an
+ * apostrophe in prose never reaches this function. Values are recorded in
+ * `ignored`.
  *
- * Pairing, in two steps:
- *   1. Per name, within one Django branch, match closings to openings like
- *      brackets (a branch is a boundary: see `assignSegments`). An opening nobody
- *      closes, or a closing nobody opens, is an ORPHAN: it is left out of step 2
- *      so a stray `<c-row>` inside a card cannot make the card ambiguous.
- *   2. Across names, a candidate pair is kept only if nothing crosses it. When a
- *      closing arrives while a different tag is still open above its opening
- *      (`<c-a><c-b></c-a></c-b>`), every pair involved is dropped — there is no
- *      way to know which of them the author meant.
+ * Returns `undefined` when the head never ends — a `<` outside a value, an
+ * unterminated quote or Django block, or no `>` before `limit`. The caller then
+ * steps past the `<` and the rest of the document is read normally, which is
+ * what keeps `<div title=a>b>` and a half-typed tag from swallowing anything.
  */
-export function scanCottonTags(text: string): TagToken[] {
+function findHtmlHeadEnd(
+    text: string, from: number, limit: number, ignored: [number, number][],
+): number | undefined {
+    const mark = ignored.length;
+    let afterEquals = false;
+    let i = from;
+
+    while (i < limit) {
+        const ch = text[i];
+        if (isSpace(ch)) { i++; continue; }
+
+        const afterBlock = skipDjangoBlock(text, i);
+        if (afterBlock !== undefined) {
+            if (afterBlock >= limit) { break; }
+            i = afterBlock;
+            afterEquals = false;
+            continue;
+        }
+
+        if (ch === '"' || ch === '\'') {
+            if (!afterEquals) { i++; continue; }
+            const close = text.indexOf(ch, i + 1);
+            if (close === -1 || close >= limit) { break; }
+            ignored.push([i + 1, close]);
+            i = close + 1;
+            afterEquals = false;
+            continue;
+        }
+
+        if (ch === '>') { return i + 1; }
+        if (ch === '<') { break; }
+        afterEquals = ch === '=';
+        i++;
+    }
+
+    // Values recorded for a head that turned out not to be one are text again.
+    ignored.length = mark;
+    return undefined;
+}
+
+/**
+ * Reads a template once, in a single O(n) walk, and says which parts are code.
+ *
+ * Pairing has to know, for every offset, whether it is markup. The answer lives
+ * in one place so any other reader of the template can share it instead of
+ * keeping its own list. The walker keeps moving and never recurses; a zone it
+ * does not read is jumped over with one `indexOf`.
+ *
+ * What is NOT read:
+ *   - `<!-- -->`, `{% comment %}`, `{% verbatim %}`, and a plain `{# #}` (even
+ *     across lines). One left open swallows the rest of the document: better to
+ *     lose tags than to read half a comment as code.
+ *   - The text of `<script>` and `<style>`, up to the case-insensitive closing
+ *     tag (or the end of the document).
+ *   - The quoted values of plain HTML tags (see `findHtmlHeadEnd`). Values of
+ *     Cotton tags are consumed by `findTagEnd`. Either way a comment marker or a
+ *     `{% if %}` inside a value is text.
+ *   - Django tags inside any of the above, so they open no block.
+ *
+ * Annotations (`{# @description|@prop|@slot|@trigger … #}`) are documentation
+ * that IS read, but as a scope of their own: their tags pair only with each
+ * other, and an unclosed one cannot make the document's pairs ambiguous. Django
+ * syntax inside is not interpreted (Django discards the whole `{# #}` unrun), so
+ * it opens no block. That guarantee only holds on one line — across lines Django
+ * would run the content — so an annotation that does not close on its own line
+ * is BROKEN and nothing inside it is read, not even as code: the author fixes the
+ * annotation first, then its tags count. The skip ends at the closing `#}` when
+ * there is one, and at the end of the line when there is not, so one unclosed
+ * annotation does not eat the document the way an unclosed `<!--` does.
+ * `@strict` and `@ignore-unused` are switches with no content, so they are
+ * skipped whole.
+ */
+export function lexTemplate(text: string): TemplateLex {
     const tokens: TagToken[] = [];
+    const scopes: number[] = [];
     const items: WalkItem[] = [];
-    const skip = commentRanges(text);
-    let skipAt = 0;
+    const ignored: [number, number][] = [];
     const candidate = /[<{]/g;
+    const scriptClose = rawCloseRe('script');
+    const styleClose = rawCloseRe('style');
+
+    // Inside an annotation the walk is fenced at `limit` (its `#}`) and resumes
+    // at `annotationEnd`. Outside one, the fence is the end of the text.
+    let scope = 0;
+    let scopeCount = 0;
+    let limit = text.length;
+    let annotationEnd = -1;
+    // Once a search for `#}` fails it fails from every later offset too, so
+    // many unclosed annotations cost one scan, not one each.
+    let noMoreHashClose = false;
 
     let i = 0;
     while (i < text.length) {
@@ -485,55 +610,160 @@ export function scanCottonTags(text: string): TagToken[] {
         if (!next) { break; }
         i = next.index;
 
-        // Ranges are in source order and so is the walk, so the cursor only moves
-        // forward. A candidate inside a comment is jumped over, never read.
-        while (skipAt < skip.length && skip[skipAt][1] <= i) { skipAt++; }
-        if (skipAt < skip.length && i >= skip[skipAt][0]) { i = skip[skipAt][1]; continue; }
+        const inAnnotation = annotationEnd !== -1;
+        if (inAnnotation && i >= limit) {
+            i = annotationEnd;
+            scope = 0;
+            limit = text.length;
+            annotationEnd = -1;
+            continue;
+        }
 
-        if (text[i] === '{') {
+        const ch = text[i];
+
+        if (!inAnnotation) {
+            let skipped = false;
+            for (const [open, close] of IGNORED_BLOCKS) {
+                if (open[0] !== ch || !text.startsWith(open, i)) { continue; }
+                const closeAt = text.indexOf(close, i + open.length);
+                const end = closeAt === -1 ? text.length : closeAt + close.length;
+                ignored.push([i, end]);
+                i = end;
+                skipped = true;
+                break;
+            }
+            if (skipped) { continue; }
+        }
+
+        if (ch === '{') {
+            // DTL inside an annotation is not interpreted.
+            if (inAnnotation) { i++; continue; }
+
+            if (text.startsWith('{#', i)) {
+                const closeAt = noMoreHashClose ? -1 : text.indexOf('#}', i + 2);
+                if (closeAt === -1) { noMoreHashClose = true; }
+
+                ANNOTATION_HEAD_RE.lastIndex = i;
+                const annotation = ANNOTATION_HEAD_RE.exec(text);
+                if (!annotation) {
+                    const end = closeAt === -1 ? text.length : closeAt + 2;
+                    ignored.push([i, end]);
+                    i = end;
+                    continue;
+                }
+
+                const eol = text.indexOf('\n', i);
+                const oneLine = closeAt !== -1 && (eol === -1 || closeAt < eol);
+                if (!oneLine || SWITCH_ANNOTATIONS.has(annotation[1])) {
+                    const end = closeAt !== -1 ? closeAt + 2 : eol === -1 ? text.length : eol;
+                    ignored.push([i, end]);
+                    i = end;
+                    continue;
+                }
+
+                scope = ++scopeCount;
+                limit = closeAt;
+                annotationEnd = closeAt + 2;
+                i += 2;
+                continue;
+            }
+
             i = readDjango(text, i, items);
             continue;
         }
 
-        PAIRING_HEAD_RE.lastIndex = i;
-        const m = PAIRING_HEAD_RE.exec(text);
-        if (!m) { i++; continue; }
-        const headEnd = i + m[0].length;
-
-        let name = m[3];
-        if (!isValidTagName(name)) { i = headEnd; continue; }
-
-        // Only an opening `c-vars` is forgiven its capitals; the name is then
-        // normalised so callers see `vars` and treat it as self-closing, like
-        // any `<c-vars>`.
-        const misspelledVars = m[1] !== '/' && name.toLowerCase() === 'vars';
-        if (m[2] === 'C-' && !misspelledVars) { i = headEnd; continue; }
-        if (misspelledVars) { name = 'vars'; }
-
-        const start = i;
-        const nameStart = headEnd - name.length;
-
-        if (m[1] === '/') {
-            const end = closingTagEnd(text, headEnd);
-            if (end === undefined) { i = headEnd; continue; }
-            items.push({ token: tokens.length });
-            tokens.push({ kind: 'close', name, start, nameStart, nameEnd: headEnd, end, partner: -1 });
-            i = end;
-            continue;
+        if (!inAnnotation) {
+            RAW_ELEMENT_RE.lastIndex = i;
+            const raw = RAW_ELEMENT_RE.exec(text);
+            if (raw) {
+                const headEnd = findHtmlHeadEnd(text, i + raw[0].length, limit, ignored);
+                if (headEnd === undefined) { i++; continue; }
+                const closeRe = raw[1].toLowerCase() === 'script' ? scriptClose : styleClose;
+                closeRe.lastIndex = headEnd;
+                const closeAt = closeRe.exec(text);
+                const contentEnd = closeAt ? closeAt.index : text.length;
+                if (contentEnd > headEnd) { ignored.push([headEnd, contentEnd]); }
+                i = contentEnd;
+                continue;
+            }
         }
 
-        // The head is consumed whole, so a `{% if %}` inside it is part of the
-        // tag, never a block that would split the document.
-        const found = findTagEnd(text, headEnd);
-        if (!found) { i = headEnd; continue; }
-        // `<c-vars>` only declares props: it has no body, with or without `/`.
-        const kind: TagKind = found.selfClosing || name === 'vars' ? 'self' : 'open';
-        items.push({ token: tokens.length });
-        tokens.push({ kind, name, start, nameStart, nameEnd: headEnd, end: found.gt + 1, partner: -1 });
-        i = found.gt + 1;
+        PAIRING_HEAD_RE.lastIndex = i;
+        const m = PAIRING_HEAD_RE.exec(text);
+        if (m) {
+            const headEnd = i + m[0].length;
+            let name = m[3];
+            if (!isValidTagName(name)) { i = headEnd; continue; }
+
+            // Only an opening `c-vars` is forgiven its capitals; the name is then
+            // normalised so callers see `vars` and treat it as self-closing, like
+            // any `<c-vars>`.
+            const misspelledVars = m[1] !== '/' && name.toLowerCase() === 'vars';
+            if (m[2] === 'c-' || misspelledVars) {
+                if (misspelledVars) { name = 'vars'; }
+                const start = i;
+                const nameStart = headEnd - name.length;
+
+                if (m[1] === '/') {
+                    const end = closingTagEnd(text, headEnd);
+                    if (end === undefined || end > limit) { i = headEnd; continue; }
+                    items.push({ token: tokens.length });
+                    scopes.push(scope);
+                    tokens.push({ kind: 'close', name, start, nameStart, nameEnd: headEnd, end, partner: -1 });
+                    i = end;
+                    continue;
+                }
+
+                // The head is consumed whole, so a `{% if %}` inside it is part of
+                // the tag, never a block that would split the document.
+                const found = findTagEnd(text, headEnd);
+                if (!found || found.gt >= limit) { i = headEnd; continue; }
+                // `<c-vars>` only declares props: it has no body, with or without `/`.
+                const kind: TagKind = found.selfClosing || name === 'vars' ? 'self' : 'open';
+                items.push({ token: tokens.length });
+                scopes.push(scope);
+                tokens.push({ kind, name, start, nameStart, nameEnd: headEnd, end: found.gt + 1, partner: -1 });
+                i = found.gt + 1;
+                continue;
+            }
+            // `<C-Card>` is plain HTML: fall through so its values are text too.
+        }
+
+        HTML_HEAD_RE.lastIndex = i;
+        const html = HTML_HEAD_RE.exec(text);
+        if (!html) { i++; continue; }
+        const htmlEnd = findHtmlHeadEnd(text, i + html[0].length, limit, ignored);
+        i = htmlEnd ?? i + 1;
     }
 
-    resolvePartners(tokens, assignSegments(items, tokens.length));
+    return { tokens, scopes, items, ignored };
+}
+
+/**
+ * Every Cotton tag in `text`, in source order, with each tag's partner already
+ * resolved so `findPartner` is a lookup.
+ *
+ * What counts as a token: a head whose name is valid and whose `>` is found
+ * (quote- and Django-aware, via `findTagEnd`). A tag still being typed has no
+ * `>` yet and is not a token, so it cannot disturb the pairs around it. What
+ * `lexTemplate` does not read (comments, raw text, attribute values, broken
+ * annotations), and anything inside a `{{ }}` or a `{% %}`, is Django code or
+ * prose, not markup.
+ *
+ * Pairing, in two steps:
+ *   1. Per name, within one scope and one Django branch, match closings to
+ *      openings like brackets (an annotation is a scope and a branch is a
+ *      boundary: see `lexTemplate` and `assignSegments`). An opening nobody
+ *      closes, or a closing nobody opens, is an ORPHAN: it is left out of step 2
+ *      so a stray `<c-row>` inside a card cannot make the card ambiguous.
+ *   2. Across names, a candidate pair is kept only if nothing crosses it. When a
+ *      closing arrives while a different tag is still open above its opening
+ *      (`<c-a><c-b></c-a></c-b>`), every pair involved is dropped — there is no
+ *      way to know which of them the author meant.
+ */
+export function scanCottonTags(text: string): TagToken[] {
+    const { tokens, scopes, items } = lexTemplate(text);
+    resolvePartners(tokens, assignSegments(items, tokens.length), scopes);
     return tokens;
 }
 
@@ -620,14 +850,16 @@ function assignSegments(items: readonly WalkItem[], count: number): number[] {
     return segments;
 }
 
-function resolvePartners(tokens: TagToken[], segments: readonly number[]): void {
-    // Step 1: per-name bracket matching inside one branch. `candidate[i]` is the
-    // would-be partner.
+function resolvePartners(
+    tokens: TagToken[], segments: readonly number[], scopes: readonly number[],
+): void {
+    // Step 1: per-name bracket matching inside one scope and one branch.
+    // `candidate[i]` is the would-be partner.
     const candidate = new Array<number>(tokens.length).fill(-1);
     const openByKey = new Map<string, number[]>();
     for (let i = 0; i < tokens.length; i++) {
         const t = tokens[i];
-        const key = `${segments[i]}\0${t.name}`;
+        const key = `${scopes[i]}\0${segments[i]}\0${t.name}`;
         if (t.kind === 'open') {
             const stack = openByKey.get(key);
             if (stack) { stack.push(i); } else { openByKey.set(key, [i]); }
