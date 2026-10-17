@@ -265,13 +265,6 @@ export function findTagEnd(text: string, from: number): TagEnd | undefined {
     return undefined;
 }
 
-/** A factory, not a shared constant: a `/g` regex carries mutable `lastIndex`,
- *  and one shared instance would let a nested or concurrent scan corrupt
- *  another's cursor. Same reasoning as the factories in `regex.ts`. */
-function tagHeadRe(): RegExp {
-    return /<c-([\w.-]+)/g;
-}
-
 /** Dotted segments of word characters — `atoms.chip-group`. Rejects a name that
  *  is only dots, or has a leading, trailing, or doubled dot. */
 const VALID_TAG_NAME_RE = /^[\w-]+(?:\.[\w-]+)*$/;
@@ -313,38 +306,16 @@ const PLAIN_COMMENTS: readonly [string, string][] = [
  * inside a value, which is exactly what let JavaScript identifiers leak out of
  * `x-data`-style attributes and be reported as props.
  *
- * Tags in zones `lexTemplate` ignores (comments, script/style text, verbatim,
- * plain HTML attribute values, switch and broken annotations) are not usages.
+ * These are the heads `lexTemplate` reads, so what is not a tag for pairing is
+ * not a usage either: comments, script/style text, verbatim, values, Django
+ * `{{ }}` and `{% %}`, switch and broken annotations. Two differences from the
+ * pairing tokens are kept on purpose. A head with an invalid name (`<c-...>`) is
+ * reported, so diagnostics can call it malformed instead of missing. And only a
+ * lowercase `c-` counts, with the name as written: `<C-vars>` is not reported
+ * and `<c-VARS>` is reported as `VARS`.
  */
 export function findCottonTags(text: string): CottonTag[] {
-    const tags: CottonTag[] = [];
-    const re = tagHeadRe();
-    const skip = lexTemplate(text).ignored;
-    let skipAt = 0;
-
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null) {
-        // Ranges are in source order and so are the matches, so the cursor only
-        // moves forward — no rescanning the list per match.
-        while (skipAt < skip.length && skip[skipAt][1] <= m.index) { skipAt++; }
-        if (skipAt < skip.length && m.index >= skip[skipAt][0]) { continue; }
-
-        const bodyOffset = m.index + m[0].length;
-        const found = findTagEnd(text, bodyOffset);
-        if (!found) { continue; }
-
-        tags.push({
-            name: m[1],
-            body: text.substring(bodyOffset, found.bodyEnd),
-            index: m.index,
-            bodyOffset,
-            selfClosing: found.selfClosing,
-            end: found.gt + 1,
-        });
-        re.lastIndex = found.gt + 1;
-    }
-
-    return tags;
+    return lexTemplate(text).heads;
 }
 
 // ── Tag pairing ───────────────────────────────────────────────────────────
@@ -432,6 +403,9 @@ export interface TemplateLex {
      *  comments, `<script>`/`<style>` text, `{% verbatim %}`, broken annotations
      *  and the quoted values of plain HTML tags. In source order. */
     ignored: [number, number][];
+    /** Every opening head written with a lowercase `c-`, as `findCottonTags`
+     *  reports it: the name as written, invalid names included. */
+    heads: CottonTag[];
 }
 
 /** Annotations that are a bare switch: there is no content to read. */
@@ -451,7 +425,9 @@ const RAW_ELEMENT_RE = /<(script|style)(?=[\s/>])/iy;
  *  after a `<` (`a < b`, `<3`) is text. */
 const HTML_HEAD_RE = /<\/?[A-Za-z][^\s/>{<"'=]*/y;
 
-/** Factories, for the same reason as `tagHeadRe`: a `/g` regex keeps a cursor. */
+/** A factory, not a shared constant: a `/g` regex keeps a mutable `lastIndex`,
+ *  and one shared instance would let a nested or concurrent scan corrupt
+ *  another's cursor. Same reasoning as the factories in `regex.ts`. */
 function rawCloseRe(element: string): RegExp {
     return new RegExp(`</${element}(?=[\\s/>])`, 'gi');
 }
@@ -547,6 +523,7 @@ export function lexTemplate(text: string): TemplateLex {
     const scopes: number[] = [];
     const items: WalkItem[] = [];
     const ignored: [number, number][] = [];
+    const heads: CottonTag[] = [];
     const candidate = /[<{]/g;
     const scriptClose = rawCloseRe('script');
     const styleClose = rawCloseRe('style');
@@ -651,18 +628,29 @@ export function lexTemplate(text: string): TemplateLex {
         if (m) {
             const headEnd = i + m[0].length;
             let name = m[3];
-            if (!isValidTagName(name)) { i = headEnd; continue; }
+            const opening = m[1] !== '/';
+            const valid = isValidTagName(name);
+
+            // An invalid name is not a token, but its head is still consumed
+            // whole: a tag inside its values is text, as in any other head.
+            if (!valid) {
+                const found = opening && m[2] === 'c-' ? findTagEnd(text, headEnd) : undefined;
+                if (!found || found.gt >= limit) { i = headEnd; continue; }
+                heads.push(headOf(text, m[3], i, headEnd, found));
+                i = found.gt + 1;
+                continue;
+            }
 
             // Only an opening `c-vars` is forgiven its capitals; the name is then
             // normalised so callers see `vars` and treat it as self-closing, like
             // any `<c-vars>`.
-            const misspelledVars = m[1] !== '/' && name.toLowerCase() === 'vars';
+            const misspelledVars = opening && name.toLowerCase() === 'vars';
             if (m[2] === 'c-' || misspelledVars) {
                 if (misspelledVars) { name = 'vars'; }
                 const start = i;
                 const nameStart = headEnd - name.length;
 
-                if (m[1] === '/') {
+                if (!opening) {
                     const end = closingTagEnd(text, headEnd);
                     if (end === undefined || end > limit) { i = headEnd; continue; }
                     items.push({ token: tokens.length });
@@ -681,6 +669,7 @@ export function lexTemplate(text: string): TemplateLex {
                 items.push({ token: tokens.length });
                 scopes.push(scope);
                 tokens.push({ kind, name, start, nameStart, nameEnd: headEnd, end: found.gt + 1, partner: -1 });
+                if (m[2] === 'c-') { heads.push(headOf(text, m[3], start, headEnd, found)); }
                 i = found.gt + 1;
                 continue;
             }
@@ -694,7 +683,19 @@ export function lexTemplate(text: string): TemplateLex {
         i = htmlEnd ?? i + 1;
     }
 
-    return { tokens, scopes, items, ignored };
+    return { tokens, scopes, items, ignored, heads };
+}
+
+/** The head at `start`, whose name `name` ends at `bodyOffset`, as a `CottonTag`. */
+function headOf(text: string, name: string, start: number, bodyOffset: number, found: TagEnd): CottonTag {
+    return {
+        name,
+        body: text.substring(bodyOffset, found.bodyEnd),
+        index: start,
+        bodyOffset,
+        selfClosing: found.selfClosing,
+        end: found.gt + 1,
+    };
 }
 
 /**

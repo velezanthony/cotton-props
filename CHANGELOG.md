@@ -20,6 +20,7 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - **Auto-rename no longer rewrites the wrong tag.** Renaming a Cotton tag now syncs its other half only when the two were a clear pair before you started typing. Typing a new tag inside a parent, renaming a crossed or orphan tag, renaming a tag whose pair is split by a Django `{% if %}`, or having a `>` inside an attribute value no longer touches another tag's closing. Undo restores both halves in a single step.
 - **Choosing another component with Tab on an opening tag no longer rewrites the parent's closing tag.** The completion renames both halves only when the tag has a clear pair; with no clear pair it creates an empty `<c-name></c-name>`, keeping any attributes already typed, and never touches an existing closing tag.
 - **A component written inside `<script>`, `<style>`, `{% verbatim %}` or an HTML attribute value is no longer counted as a usage.** Those regions are text, so a `<c-card>` there no longer shows up in references, no longer keeps a component from being flagged as unused, and no longer triggers diagnostics.
+- **A component written inside a Django `{{ }}` or `{% %}`, inside a comment within a tag, or inside the value of a malformed tag is no longer counted as a usage.** That text is Django code or a value, not markup, so a `<c-card>` there no longer shows up in references, no longer keeps a component from being flagged as unused, and no longer triggers diagnostics.
 
 ## [1.0.0] — 2026-09-17
 

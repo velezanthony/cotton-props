@@ -161,6 +161,10 @@ suite('tag-pairing: D half-written text', () => {
     test('D5: an empty or invalid name is not a Cotton tag', () => {
         expectNoTags('<c-> <c-...> <c-.a> </c-> </c-...>');
     });
+
+    test('D5: a tag inside the value of an invalid head does not exist', () => {
+        expectNoTags('<c-... t="<c-a />">');
+    });
 });
 
 // ── E. Crossed and orphan tags ────────────────────────────────────────────

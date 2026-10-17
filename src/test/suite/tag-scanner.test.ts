@@ -333,3 +333,51 @@ suite('tag-scanner: zones that hold text, not tags', () => {
         );
     });
 });
+
+// ── Text the pairing lexer steps over ────────────────────────────────────────
+//
+// Some text is neither markup nor an ignored zone: Django `{{ }}` and `{% %}`,
+// a comment inside a plain HTML head, the head of a misspelled `<C-vars>` or of
+// a tag with an invalid name. The pairing lexer walks past all of it without
+// reading a tag, so `findCottonTags` must not find one there either.
+
+suite('tag-scanner: text the pairing lexer steps over', () => {
+
+    function tagNames(text: string): string[] {
+        return findCottonTags(`${text}<c-ok />`).map(t => t.name);
+    }
+
+    test('a tag inside a Django {{ }} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{{ "<c-a />" }} <c-b />'), ['b', 'ok']);
+    });
+
+    test('a tag inside a Django {% %} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{% include "x" with c="<c-a />" %}<c-b />'), ['b', 'ok']);
+    });
+
+    test('a tag inside a comment in a plain HTML head is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<div {# <c-a /> #}>x</div>'), ['ok']);
+    });
+
+    test('a tag inside the value of a misspelled <C-vars> is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<C-vars t="<c-a />" />'), ['ok']);
+    });
+
+    // Both are long-standing behaviour, pinned so the change above does not
+    // move them: only a lowercase `c-` head is reported, with its name as
+    // written.
+    test('<C-vars> is not reported and <c-VARS> keeps its name as written', () => {
+        assert.deepStrictEqual(tagNames('<C-vars b />'), ['ok']);
+        assert.deepStrictEqual(tagNames('<c-VARS a="1" />'), ['VARS', 'ok']);
+    });
+
+    test('an annotation tag whose > lies past the closing #} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{# @description <c-a t="#}"> #}'), ['ok']);
+    });
+
+    // The invalid head is still reported, so diagnostics can call it
+    // malformed; its value is text like any other.
+    test('a tag inside the value of a tag with an invalid name is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<c-... t="<c-a />">'), ['...', 'ok']);
+    });
+});
