@@ -410,10 +410,38 @@ export interface TagToken {
  *  written. Case-sensitive on purpose: Cotton only recognises lowercase `c-`, so
  *  `<C-Card>` is plain HTML. The one exception is `c-vars`, a reserved word that
  *  cannot be anything else: `scanCottonTags` accepts `<C-vars>` and `<c-VARS>`
- *  as that tag misspelled instead of leaving it as invisible HTML. */
-function pairingHeadRe(): RegExp {
-    return /<(\/?)([cC]-)([\w.-]+)/g;
+ *  as that tag misspelled instead of leaving it as invisible HTML.
+ *  Sticky: it is tried at one offset, where the walker found a `<`. */
+const PAIRING_HEAD_RE = /<(\/?)([cC]-)([\w.-]+)/y;
+
+/** The name of a Django tag. Lowercase only, straight after `{%`: Django is case
+ *  sensitive, and `{%-` is Jinja whitespace control, not Django syntax. */
+const DJANGO_TAG_NAME_RE = /\{%\s*([a-z_]\w*)/y;
+
+/** The blocks each branch tag can split. Naming them keeps a stray `{% else %}`
+ *  inside, say, a `{% for %}` from cutting it in two. A Map, not an object
+ *  literal: template text picks the key, and `{% constructor %}` must not find
+ *  something on the prototype. */
+const BRANCH_OWNERS: ReadonlyMap<string, readonly string[]> = new Map([
+    ['elif', ['if']],
+    ['else', ['if', 'ifchanged', 'ifequal', 'ifnotequal']],
+    ['empty', ['for']],
+]);
+
+/** A Django tag seen outside any Cotton tag head, in source order. */
+interface DjangoTag {
+    name: string;
+    /** An `endX` that closed a real block. */
+    realEnd: boolean;
+    /** A tag whose `endX` was found, so it opens a block. */
+    realBlock: boolean;
+    /** Depth of the open-tag stack when this tag was pushed. */
+    stackPos: number;
 }
+
+/** One thing the walker saw, in source order: a Cotton token (by index into the
+ *  token array) or a Django tag. */
+type WalkItem = { token: number } | { tag: DjangoTag };
 
 /** Where a closing tag ends: optional whitespace — a newline included — then `>`.
  *  A closing tag carries no attributes, so anything else means it is not one. */
@@ -424,15 +452,18 @@ function closingTagEnd(text: string, from: number): number | undefined {
 }
 
 /**
- * Every Cotton tag in `text`, in source order, in one pass, with each tag's
- * partner already resolved so `findPartner` is a lookup.
+ * Every Cotton tag in `text`, in source order, read in a single walk over the
+ * text, with each tag's partner already resolved so `findPartner` is a lookup.
  *
  * What counts as a token: a head whose name is valid and whose `>` is found
  * (quote- and Django-aware, via `findTagEnd`). A tag still being typed has no
- * `>` yet and is not a token, so it cannot disturb the pairs around it.
+ * `>` yet and is not a token, so it cannot disturb the pairs around it. Nothing
+ * inside a comment, a `{{ }}` or a `{% %}` is read as a tag: that is Django code
+ * or prose, not markup.
  *
  * Pairing, in two steps:
- *   1. Per name, match closings to openings like brackets. An opening nobody
+ *   1. Per name, within one Django branch, match closings to openings like
+ *      brackets (a branch is a boundary: see `assignSegments`). An opening nobody
  *      closes, or a closing nobody opens, is an ORPHAN: it is left out of step 2
  *      so a stray `<c-row>` inside a card cannot make the card ambiguous.
  *   2. Across names, a candidate pair is kept only if nothing crosses it. When a
@@ -442,59 +473,166 @@ function closingTagEnd(text: string, from: number): number | undefined {
  */
 export function scanCottonTags(text: string): TagToken[] {
     const tokens: TagToken[] = [];
-    const re = pairingHeadRe();
+    const items: WalkItem[] = [];
     const skip = commentRanges(text);
     let skipAt = 0;
+    const candidate = /[<{]/g;
 
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null) {
-        while (skipAt < skip.length && skip[skipAt][1] <= m.index) { skipAt++; }
-        if (skipAt < skip.length && m.index >= skip[skipAt][0]) { continue; }
+    let i = 0;
+    while (i < text.length) {
+        candidate.lastIndex = i;
+        const next = candidate.exec(text);
+        if (!next) { break; }
+        i = next.index;
+
+        // Ranges are in source order and so is the walk, so the cursor only moves
+        // forward. A candidate inside a comment is jumped over, never read.
+        while (skipAt < skip.length && skip[skipAt][1] <= i) { skipAt++; }
+        if (skipAt < skip.length && i >= skip[skipAt][0]) { i = skip[skipAt][1]; continue; }
+
+        if (text[i] === '{') {
+            i = readDjango(text, i, items);
+            continue;
+        }
+
+        PAIRING_HEAD_RE.lastIndex = i;
+        const m = PAIRING_HEAD_RE.exec(text);
+        if (!m) { i++; continue; }
+        const headEnd = i + m[0].length;
 
         let name = m[3];
-        if (!isValidTagName(name)) { continue; }
+        if (!isValidTagName(name)) { i = headEnd; continue; }
 
         // Only an opening `c-vars` is forgiven its capitals; the name is then
         // normalised so callers see `vars` and treat it as self-closing, like
         // any `<c-vars>`.
         const misspelledVars = m[1] !== '/' && name.toLowerCase() === 'vars';
-        if (m[2] === 'C-' && !misspelledVars) { continue; }
+        if (m[2] === 'C-' && !misspelledVars) { i = headEnd; continue; }
         if (misspelledVars) { name = 'vars'; }
 
-        const nameStart = m.index + m[0].length - name.length;
-        const nameEnd = m.index + m[0].length;
+        const start = i;
+        const nameStart = headEnd - name.length;
 
         if (m[1] === '/') {
-            const end = closingTagEnd(text, nameEnd);
-            if (end === undefined) { continue; }
-            tokens.push({ kind: 'close', name, start: m.index, nameStart, nameEnd, end, partner: -1 });
-            re.lastIndex = end;
+            const end = closingTagEnd(text, headEnd);
+            if (end === undefined) { i = headEnd; continue; }
+            items.push({ token: tokens.length });
+            tokens.push({ kind: 'close', name, start, nameStart, nameEnd: headEnd, end, partner: -1 });
+            i = end;
             continue;
         }
 
-        const found = findTagEnd(text, nameEnd);
-        if (!found) { continue; }
+        // The head is consumed whole, so a `{% if %}` inside it is part of the
+        // tag, never a block that would split the document.
+        const found = findTagEnd(text, headEnd);
+        if (!found) { i = headEnd; continue; }
         // `<c-vars>` only declares props: it has no body, with or without `/`.
         const kind: TagKind = found.selfClosing || name === 'vars' ? 'self' : 'open';
-        tokens.push({ kind, name, start: m.index, nameStart, nameEnd, end: found.gt + 1, partner: -1 });
-        re.lastIndex = found.gt + 1;
+        items.push({ token: tokens.length });
+        tokens.push({ kind, name, start, nameStart, nameEnd: headEnd, end: found.gt + 1, partner: -1 });
+        i = found.gt + 1;
     }
 
-    resolvePartners(tokens);
+    resolvePartners(tokens, assignSegments(items, tokens.length));
     return tokens;
 }
 
-function resolvePartners(tokens: TagToken[]): void {
-    // Step 1: per-name bracket matching. `candidate[i]` is the would-be partner.
+/** Reads the Django construct at `i` (a `{`) and returns where the walk resumes.
+ *  `{{ }}` is opaque; `{% %}` is recorded in `items`. An unterminated opener is
+ *  plain text, so a half-typed `{%` cannot swallow the document. */
+function readDjango(text: string, i: number, items: WalkItem[]): number {
+    const second = text[i + 1];
+    if (second !== '%' && second !== '{') { return i + 1; }
+
+    const close = text.indexOf(second === '%' ? '%}' : '}}', i + 2);
+    if (close === -1) { return i + 1; }
+    const end = close + 2;
+    if (second === '{') { return end; }
+
+    DJANGO_TAG_NAME_RE.lastIndex = i;
+    const m = DJANGO_TAG_NAME_RE.exec(text);
+    if (m && m.index + m[0].length <= close) {
+        items.push({ tag: { name: m[1], realEnd: false, realBlock: false, stackPos: -1 } });
+    }
+    return end;
+}
+
+/**
+ * Which Django branch each Cotton token sits in, as an id per token.
+ *
+ * A `{% name %}` is a block only if its `{% endname %}` exists (`{% url %}` and
+ * `{% csrf_token %}` never do). That is one stack and no pre-pass: an `endX`
+ * looks for `X` on the stack, and anything above it was a simple tag after all.
+ * An `endX` with no `X` is stray and ignored, and so are leftovers, so an
+ * unclosed `{% if %}` gives its `{% else %}` nothing to split.
+ *
+ * Each real block starts a new segment, and so does each `elif`/`else`/`empty`
+ * inside the block it belongs to (`BRANCH_OWNERS`); the block's end returns to
+ * the parent. Branches are boundaries, so only tokens in the same segment may
+ * pair.
+ */
+function assignSegments(items: readonly WalkItem[], count: number): number[] {
+    const stack: DjangoTag[] = [];
+    // name -> openers of that name currently on the stack, innermost last. Makes
+    // "is X open?" a lookup instead of a scan, so a run of stray ends stays O(n).
+    const byName = new Map<string, DjangoTag[]>();
+
+    for (const item of items) {
+        if (!('tag' in item)) { continue; }
+        const tag = item.tag;
+        if (tag.name.length > 3 && tag.name.startsWith('end')) {
+            const opener = byName.get(tag.name.substring(3))?.at(-1);
+            if (!opener) { continue; }
+            opener.realBlock = true;
+            tag.realEnd = true;
+            while (stack.length > opener.stackPos) {
+                const dropped = stack.pop()!;
+                byName.get(dropped.name)!.pop();
+            }
+            continue;
+        }
+        tag.stackPos = stack.length;
+        stack.push(tag);
+        const same = byName.get(tag.name);
+        if (same) { same.push(tag); } else { byName.set(tag.name, [tag]); }
+    }
+
+    const segments = new Array<number>(count).fill(0);
+    const parents: number[] = [];
+    const owners: string[] = [];
+    let next = 0;
+    let current = 0;
+
+    for (const item of items) {
+        if ('token' in item) { segments[item.token] = current; continue; }
+        const tag = item.tag;
+        if (tag.realEnd) {
+            owners.pop();
+            current = parents.pop()!;
+        } else if (tag.realBlock) {
+            parents.push(current);
+            owners.push(tag.name);
+            current = ++next;
+        } else if (BRANCH_OWNERS.get(tag.name)?.includes(owners[owners.length - 1])) {
+            current = ++next;
+        }
+    }
+    return segments;
+}
+
+function resolvePartners(tokens: TagToken[], segments: readonly number[]): void {
+    // Step 1: per-name bracket matching inside one branch. `candidate[i]` is the
+    // would-be partner.
     const candidate = new Array<number>(tokens.length).fill(-1);
-    const openByName = new Map<string, number[]>();
+    const openByKey = new Map<string, number[]>();
     for (let i = 0; i < tokens.length; i++) {
         const t = tokens[i];
+        const key = `${segments[i]}\0${t.name}`;
         if (t.kind === 'open') {
-            const stack = openByName.get(t.name);
-            if (stack) { stack.push(i); } else { openByName.set(t.name, [i]); }
+            const stack = openByKey.get(key);
+            if (stack) { stack.push(i); } else { openByKey.set(key, [i]); }
         } else if (t.kind === 'close') {
-            const o = openByName.get(t.name)?.pop();
+            const o = openByKey.get(key)?.pop();
             if (o !== undefined) { candidate[o] = i; candidate[i] = o; }
         }
     }
