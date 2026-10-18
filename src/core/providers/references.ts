@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
-import { COTTON_PREFIX, COTTON_TAG_RE } from '../constants';
+import { COTTON_PREFIX } from '../constants';
 import { escapeRegex } from '../regex';
-import { findTagUsages } from '../tag-scanner';
+import { findTagNameAt, findTagUsages } from '../tag-scanner';
 import type { UsageIndex } from '../usage-index';
 
 export class CottonReferenceProvider implements vscode.ReferenceProvider {
@@ -11,14 +11,8 @@ export class CottonReferenceProvider implements vscode.ReferenceProvider {
         document: vscode.TextDocument,
         position: vscode.Position,
     ): Promise<vscode.Location[]> {
-        const line = document.lineAt(position.line).text;
-        const char = position.character;
-
-        for (const match of line.matchAll(COTTON_TAG_RE)) {
-            if (char >= match.index! && char <= match.index! + match[0].length) {
-                return this.findUsages(match[1]);
-            }
-        }
+        const token = findTagNameAt(document.getText(), document.offsetAt(position));
+        if (token) { return this.findUsages(token.name); }
 
         return [];
     }

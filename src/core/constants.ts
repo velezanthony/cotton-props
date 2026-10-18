@@ -75,11 +75,6 @@ export const BUILTIN = {
 
 export const BUILTIN_TAGS: readonly string[] = [BUILTIN.VARS, BUILTIN.SLOT, BUILTIN.COMPONENT];
 
-// ── Shared regex patterns ──
-
-/** Matches opening/closing cotton tags: <c-atoms.button>, </c-atoms.button> */
-export const COTTON_TAG_RE = /c-([\w.-]+)/g;
-
 // ── Diagnostic codes (shared between diagnostics.ts and quick-fix.ts) ──
 
 // Values are the second half of what the Problems panel renders as

@@ -338,6 +338,23 @@ export function findTagUsages(text: string, name: string): TagToken[] {
         t.name === name && text.startsWith(`${COTTON_PREFIX}${name}`, t.nameStart - COTTON_PREFIX.length));
 }
 
+/**
+ * The tag whose `c-NAME` the offset touches: from the `c` of the prefix to one
+ * past the last character of the name, so a cursor resting right after the name
+ * still counts. The `<` and the attributes are not part of it.
+ *
+ * Hover, go to definition and find references used to sweep the cursor line for
+ * `c-` followed by word characters, which also hit `music-player`, comments,
+ * scripts, attribute values and prose, and never saw a tag on another line.
+ * Reading it off the lexer's tokens means they agree with pairing and rename on
+ * what a tag is. Only a lowercase `c-` counts, as in `findTagUsages`.
+ */
+export function findTagNameAt(text: string, offset: number): TagToken | undefined {
+    return lexTemplate(text).tokens.find(t =>
+        offset >= t.nameStart - COTTON_PREFIX.length && offset <= t.nameEnd
+        && text.startsWith(COTTON_PREFIX, t.nameStart - COTTON_PREFIX.length));
+}
+
 /** The opening head the cursor sits in. */
 export interface TagAtOffset {
     /** Dotted name as far as the cursor has typed it. */

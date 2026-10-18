@@ -61,6 +61,33 @@ suite('CottonReferenceProvider', () => {
         assert.deepStrictEqual(locations, []);
     });
 
+    test('resolves a closing tag on a later line', async function () {
+        this.timeout(10000);
+        const content = '<div>\n<c-atoms.badge>\n</c-atoms.badge>\n</div>';
+        const doc = await vscode.workspace.openTextDocument({ content, language: 'html' });
+        const locations = await provider.provideReferences(doc, doc.positionAt(content.lastIndexOf('badge') + 1));
+        assert.ok(locations.length > 0, 'expected the usages of atoms.badge');
+    });
+
+    test('a c- inside a word, comment, script, value or prose finds nothing', async function () {
+        this.timeout(10000);
+        const zones = [
+            '<music-atoms.ba|dge />',
+            '<!-- <c-atoms.ba|dge /> -->',
+            '{# old <c-atoms.ba|dge /> #}',
+            '<script>const t = "<c-atoms.ba|dge />";</script>',
+            '<style>/* <c-atoms.ba|dge /> */</style>',
+            '{% verbatim %}<c-atoms.ba|dge />{% endverbatim %}',
+            '<div title="c-atoms.ba|dge">x</div>',
+            'Use c-atoms.ba|dge for badges.',
+        ];
+        for (const zone of zones) {
+            const doc = await vscode.workspace.openTextDocument({ content: zone.replace('|', ''), language: 'html' });
+            const locations = await provider.provideReferences(doc, doc.positionAt(zone.indexOf('|')));
+            assert.deepStrictEqual(locations, [], zone);
+        }
+    });
+
     test('returns an empty list for a tag that is never used', async function () {
         this.timeout(10000);
         const locations = await referencesAt('<c-atoms.totally-unused-xyz />', 8);

@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { scanTagAttributes, findCottonTags, findTagAtOffset, findTagUsages, isValidTagName } from '../../core/tag-scanner';
+import { scanTagAttributes, findCottonTags, findTagAtOffset, findTagUsages, findTagNameAt, isValidTagName } from '../../core/tag-scanner';
 
 // These fixtures are synthetic. Each one encodes a shape that the previous
 // regex-based reader got wrong: a `>` inside a value truncated the tag body, an
@@ -489,5 +489,71 @@ suite('tag-scanner: findTagUsages', () => {
     test('only a lowercase c- prefix is a usage', () => {
         assert.deepStrictEqual(usages('<C-card></C-card>', 'card'), []);
         assert.deepStrictEqual(usages('<C-vars a="1" />', 'vars'), []);
+    });
+});
+
+suite('tag-scanner: findTagNameAt', () => {
+
+    /** The name found under `|` in `marked`, which is removed before scanning. */
+    function nameAt(marked: string): string | undefined {
+        const offset = marked.indexOf('|');
+        const text = marked.replace('|', '');
+        return findTagNameAt(text, offset)?.name;
+    }
+
+    test('resolves an opening, closing and self-closing tag by its name', () => {
+        assert.strictEqual(nameAt('<c-atoms.bu|tton>x</c-atoms.button>'), 'atoms.button');
+        assert.strictEqual(nameAt('<c-atoms.button>x</c-atoms.bu|tton>'), 'atoms.button');
+        assert.strictEqual(nameAt('<c-ic|on />'), 'icon');
+    });
+
+    test('covers the c- prefix and the end of the name, not what comes before the < or after the name', () => {
+        assert.strictEqual(nameAt('|<c-card />'), undefined);
+        assert.strictEqual(nameAt('<|c-card />'), 'card');
+        assert.strictEqual(nameAt('<c|-card />'), 'card');
+        assert.strictEqual(nameAt('<c-|card />'), 'card');
+        assert.strictEqual(nameAt('<c-card| />'), 'card');
+        assert.strictEqual(nameAt('<c-card |/>'), undefined);
+        assert.strictEqual(nameAt('</c|-card>'), 'card');
+    });
+
+    test('resolves a tag on any line of a multi-line document', () => {
+        assert.strictEqual(nameAt('<div>\n  <c-ca|rd>\n  </c-card>\n</div>'), 'card');
+        assert.strictEqual(nameAt('<c-card\n  title="x"\n>\n</c-ca|rd>'), 'card');
+    });
+
+    test('resolves a tag written inside a well-formed annotation', () => {
+        assert.strictEqual(nameAt('{# @description Wrap it in <c-ca|rd> #}'), 'card');
+    });
+
+    test('a c- inside a word is not a tag', () => {
+        assert.strictEqual(nameAt('<music-pl|ayer />'), undefined);
+        assert.strictEqual(nameAt('<div class="music-pl|ayer">x</div>'), undefined);
+    });
+
+    test('a c- inside a comment, raw text, verbatim, value or prose is not a tag', () => {
+        const zones = [
+            '<!-- <c-ca|rd /> -->',
+            '{# old <c-ca|rd /> #}',
+            '{% comment %}<c-ca|rd />{% endcomment %}',
+            '<script>const t = "<c-ca|rd />";</script>',
+            '<style>/* <c-ca|rd /> */</style>',
+            '{% verbatim %}<c-ca|rd />{% endverbatim %}',
+            '<div title="<c-ca|rd />">x</div>',
+            '<c-other label="c-ca|rd" />',
+            'Use c-ca|rd for panels.',
+        ];
+        for (const zone of zones) {
+            assert.strictEqual(nameAt(zone), undefined, zone);
+        }
+    });
+
+    test('only a lowercase c- prefix is a tag', () => {
+        assert.strictEqual(nameAt('<C-ca|rd></C-card>'), undefined);
+        assert.strictEqual(nameAt('<C-va|rs a="1" />'), undefined);
+    });
+
+    test('reads the whole dotted name', () => {
+        assert.strictEqual(nameAt('<c-card.in|ner />'), 'card.inner');
     });
 });

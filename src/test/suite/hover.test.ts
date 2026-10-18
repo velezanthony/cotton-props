@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseComponent } from '../../core/parser';
-import { buildTagHoverMarkdown, findPropNameAt } from '../../core/providers/hover';
+import { buildTagHoverMarkdown, findPropNameAt, HoverProvider } from '../../core/providers/hover';
 
 // ── Helpers ──
 
@@ -69,6 +69,51 @@ suite('HoverProvider', () => {
             )
         );
         assert.strictEqual(cottonHovers.length, 0, 'Should not return cotton hovers for non-cotton content');
+    });
+});
+
+// ── Hover on the tag name ──
+
+suite('HoverProvider — tag under the cursor', () => {
+
+    const provider = new HoverProvider();
+
+    async function hoverAt(marked: string): Promise<string | undefined> {
+        const doc = await vscode.workspace.openTextDocument({ content: marked.replace('|', ''), language: 'html' });
+        const hover = provider.provideHover(doc, doc.positionAt(marked.indexOf('|')));
+        return hover ? hoverText([hover]) : undefined;
+    }
+
+    teardown(async () => {
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    });
+
+    test('resolves a closing tag and a tag on a later line', async () => {
+        assert.ok((await hoverAt('<c-atoms.button>x</c-atoms.bu|tton>'))?.includes('c-atoms.button'));
+        assert.ok((await hoverAt('<div>\n  <c-atoms.bu|tton />\n</div>'))?.includes('c-atoms.button'));
+    });
+
+    test('resolves a tag written inside a well-formed annotation', async () => {
+        assert.ok((await hoverAt('{# @description Wrap it in <c-atoms.bu|tton> #}'))?.includes('c-atoms.button'));
+    });
+
+    test('a c- inside a word shows nothing', async () => {
+        assert.strictEqual(await hoverAt('<music-atoms.bu|tton />'), undefined);
+    });
+
+    test('a c- inside a comment, script, style, verbatim, value or prose shows nothing', async () => {
+        const zones = [
+            '<!-- <c-atoms.bu|tton /> -->',
+            '{# old <c-atoms.bu|tton /> #}',
+            '<script>const t = "<c-atoms.bu|tton />";</script>',
+            '<style>/* <c-atoms.bu|tton /> */</style>',
+            '{% verbatim %}<c-atoms.bu|tton />{% endverbatim %}',
+            '<div title="c-atoms.bu|tton">x</div>',
+            'Use c-atoms.bu|tton for buttons.',
+        ];
+        for (const zone of zones) {
+            assert.strictEqual(await hoverAt(zone), undefined, zone);
+        }
     });
 });
 

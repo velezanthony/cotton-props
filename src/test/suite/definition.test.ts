@@ -49,6 +49,43 @@ suite('DefinitionProvider', () => {
         });
     });
 
+    suite('what counts as a tag under the cursor', () => {
+
+        async function defineInDoc(marked: string) {
+            const offset = marked.indexOf('|');
+            const doc = await vscode.workspace.openTextDocument({ content: marked.replace('|', ''), language: 'html' });
+            return provider.provideDefinition(doc, doc.positionAt(offset));
+        }
+
+        test('resolves a closing tag and a tag on a later line', async () => {
+            assert.ok(await defineInDoc('<c-atoms.button>x</c-atoms.bu|tton>'));
+            assert.ok(await defineInDoc('<div>\n  <c-atoms.bu|tton />\n</div>'));
+        });
+
+        test('resolves a tag written inside a well-formed annotation', async () => {
+            assert.ok(await defineInDoc('{# @description Wrap it in <c-atoms.bu|tton> #}'));
+        });
+
+        test('a c- inside a word resolves nothing', async () => {
+            assert.strictEqual(await defineInDoc('<music-atoms.bu|tton />'), undefined);
+        });
+
+        test('a c- inside a comment, script, style, verbatim, value or prose resolves nothing', async () => {
+            const zones = [
+                '<!-- <c-atoms.bu|tton /> -->',
+                '{# old <c-atoms.bu|tton /> #}',
+                '<script>const t = "<c-atoms.bu|tton />";</script>',
+                '<style>/* <c-atoms.bu|tton /> */</style>',
+                '{% verbatim %}<c-atoms.bu|tton />{% endverbatim %}',
+                '<div title="c-atoms.bu|tton">x</div>',
+                'Use c-atoms.bu|tton for buttons.',
+            ];
+            for (const zone of zones) {
+                assert.strictEqual(await defineInDoc(zone), undefined, zone);
+            }
+        });
+    });
+
     suite('<c-component is="..."> dispatch reference', () => {
 
         test('jumps to the target for a literal is="atoms.button"', async () => {
