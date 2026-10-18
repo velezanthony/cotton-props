@@ -18,6 +18,8 @@ interface Job {
     edits: PlannedEdit[];
     running: boolean;
     expectedVersion: number;
+    /** Set by an undo or redo: whatever is left of this sync must not land. */
+    cancelled: boolean;
 }
 
 interface Snapshot {
@@ -92,9 +94,12 @@ function handleChange(e: vscode.TextDocumentChangeEvent): void {
     }
 
     // Undo and redo restore both halves themselves (they were one undo step);
-    // planning on top of them would fight the stack.
+    // planning on top of them would fight the stack. A sync that had not landed
+    // yet belongs to the step just undone, so applying it now, or retrying it
+    // because the undo moved the document, would rename half of the pair again.
     if (e.reason === vscode.TextDocumentChangeReason.Undo || e.reason === vscode.TextDocumentChangeReason.Redo) {
         snap.memory = undefined;
+        for (const job of snap.jobs) { job.cancelled = true; }
         return;
     }
 
@@ -112,7 +117,7 @@ function handleChange(e: vscode.TextDocumentChangeEvent): void {
         pending.edits = pending.edits.filter((ed) =>
             !plan.edits.some((p) => p.offset === ed.offset && p.length === ed.length));
     }
-    const job: Job = { edits: plan.edits, running: false, expectedVersion: -1 };
+    const job: Job = { edits: plan.edits, running: false, expectedVersion: -1, cancelled: false };
     snap.jobs.push(job);
     snap.queue = snap.queue.then(() => run(document, snap, job));
 }
@@ -154,6 +159,7 @@ function editorFor(document: vscode.TextDocument): vscode.TextEditor | undefined
 async function run(document: vscode.TextDocument, snap: Snapshot, job: Job): Promise<void> {
     try {
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+            if (job.cancelled) { return; }
             // Anything that changed the text meanwhile has already been folded into
             // `job.edits` by the change handler, so these offsets are current.
             const edits = job.edits.filter((ed) => {

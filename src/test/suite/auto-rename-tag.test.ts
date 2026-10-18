@@ -374,6 +374,18 @@ suite('AutoRenameTag: pairing rules', () => {
         assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
     });
 
+    test('H5: an undo that beats the sync leaves nothing for it to apply', async function () {
+        this.timeout(15000);
+        const editor = await open('<c-card>Hola</c-card>');
+        // Not awaiting the keystroke lets the undo reach the document while the
+        // sync of the closing is still queued, which is what a quick Ctrl+Z does.
+        const typing = type(editor, 3, 4, 'panel');
+        const undoing = vscode.commands.executeCommand('undo');
+        await Promise.all([typing, undoing]);
+        await sleep(SETTLE);
+        assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
+    });
+
     test('H6: one undo reverts the edit and its sync together', async function () {
         this.timeout(15000);
         const editor = await open('<c-card>Hola</c-card>');
