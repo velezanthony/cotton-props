@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { focusEditor } from './focus-helpers';
 import { waitForText } from './wait-helpers';
 
 // The real editor, end to end: Backspace through a tag name, let the suggest
@@ -50,7 +51,8 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
     }
 
     /** Backspace `count` times, waiting for the editor between key presses. */
-    async function backspace(count: number, gap: number): Promise<void> {
+    async function backspace(editor: vscode.TextEditor, count: number, gap: number): Promise<void> {
+        await focusEditor(editor);
         for (let i = 0; i < count; i++) {
             await vscode.commands.executeCommand('deleteLeft');
             await sleep(gap);
@@ -59,7 +61,8 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
 
     /** A held Backspace: every deletion is sent before auto-rename has landed
      *  the sync for the one before it. */
-    async function holdBackspace(count: number): Promise<void> {
+    async function holdBackspace(editor: vscode.TextEditor, count: number): Promise<void> {
+        await focusEditor(editor);
         const presses: Thenable<unknown>[] = [];
         for (let i = 0; i < count; i++) { presses.push(vscode.commands.executeCommand('deleteLeft')); }
         await Promise.all(presses);
@@ -79,7 +82,7 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
     test('one Backspace at a time, then another component: one closing, renamed, nothing inserted', async function () {
         this.timeout(20000);
         const editor = await open(START);
-        await backspace('card'.length, 150);
+        await backspace(editor, 'card'.length, 150);
         await pick(SIDEBAR);
         await waitForText(editor.document, END);
     });
@@ -87,7 +90,7 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
     test('a held Backspace, then another component: one closing, renamed, nothing inserted', async function () {
         this.timeout(20000);
         const editor = await open(START);
-        await holdBackspace('card'.length);
+        await holdBackspace(editor, 'card'.length);
         await pick(SIDEBAR);
         await waitForText(editor.document, END);
     });
@@ -101,6 +104,7 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
         await sleep(300);
         const pos = doc.positionAt(doc.getText().indexOf('atoms.ba') + 'atoms.ba'.length);
         editor.selection = new vscode.Selection(pos, pos);
+        await focusEditor(editor);
         await vscode.commands.executeCommand('editor.action.triggerSuggest');
         // badge is the only component starting with `ba`.
         await pick(0);

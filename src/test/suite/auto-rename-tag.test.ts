@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { focusEditor } from './focus-helpers';
 import { waitForIncludes, waitForQuiet, waitForText } from './wait-helpers';
 
 // ── Helpers ──
@@ -230,6 +231,7 @@ suite('AutoRenameTag: pairing rules', () => {
         editor.selection = new vscode.Selection(end, end);
         // Every deletion is sent before the sync of the one before it has
         // landed, the way a key held down arrives.
+        await focusEditor(editor);
         const presses: Thenable<unknown>[] = [];
         for (let i = 0; i < 'card'.length; i++) { presses.push(vscode.commands.executeCommand('deleteLeft')); }
         await Promise.all(presses);
@@ -367,9 +369,11 @@ suite('AutoRenameTag: pairing rules', () => {
         const editor = await open('<c-card>Hola</c-card>');
         await renameTo(editor, 3, 4, 'panel', '<c-panel>Hola</c-panel>');
 
+        await focusEditor(editor);
         await vscode.commands.executeCommand('undo');
         await waitForText(editor.document, '<c-card>Hola</c-card>');
 
+        await focusEditor(editor);
         await vscode.commands.executeCommand('redo');
         await waitForText(editor.document, '<c-panel>Hola</c-panel>');
     });
@@ -379,6 +383,9 @@ suite('AutoRenameTag: pairing rules', () => {
         const editor = await open('<c-card>Hola</c-card>');
         // Not awaiting the keystroke lets the undo reach the document while the
         // sync of the closing is still queued, which is what a quick Ctrl+Z does.
+        // Focus goes first: focusing between the keystroke and the undo would
+        // give the sync the time this test is about.
+        await focusEditor(editor);
         const typing = type(editor, 3, 4, 'panel');
         const undoing = vscode.commands.executeCommand('undo');
         await Promise.all([typing, undoing]);
@@ -392,6 +399,7 @@ suite('AutoRenameTag: pairing rules', () => {
         const editor = await open('<c-card>Hola</c-card>');
         await renameTo(editor, 3, 4, 'panel', '<c-panel>Hola</c-panel>');
 
+        await focusEditor(editor);
         await vscode.commands.executeCommand('undo');
         await waitForText(editor.document, '<c-card>Hola</c-card>');
     });
