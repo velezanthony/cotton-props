@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import { CottonRenameProvider } from '../../core/providers/rename-prop';
 import { UsageIndex } from '../../core/usage-index';
 
@@ -161,5 +162,197 @@ suite('Rename Prop', () => {
 
         const result = await provider.prepareRename(doc, new vscode.Position(0, 25));
         assert.strictEqual(result, undefined, 'our provider must refuse rename on a non-cotton file');
+    });
+});
+
+// ── Scanner-backed lookups ──
+
+/** Where the cursor goes in a test template. Not a character any template here
+ *  uses, so stripping it cannot eat real content. */
+const CURSOR = '‸';
+
+/** An index that reports `files` as the only usages, so the rename reads
+ *  exactly the usage text a test wrote and nothing from the workspace. */
+function fakeIndex(files: string[]): UsageIndex {
+    return { ready: Promise.resolve(), getFilePaths: () => files } as unknown as UsageIndex;
+}
+
+/** `text` with `edits` applied back to front, after checking they do not
+ *  overlap: VS Code refuses a workspace edit whose ranges overlap. */
+function applyEdits(doc: vscode.TextDocument, edits: vscode.TextEdit[]): string {
+    const spans = edits
+        .map(e => ({ start: doc.offsetAt(e.range.start), end: doc.offsetAt(e.range.end), text: e.newText }))
+        .sort((a, b) => b.start - a.start);
+    for (let i = 1; i < spans.length; i++) {
+        assert.ok(spans[i].end <= spans[i - 1].start, `overlapping edits at ${spans[i].start} and ${spans[i - 1].start}`);
+    }
+    let out = doc.getText();
+    for (const s of spans) { out = out.substring(0, s.start) + s.text + out.substring(s.end); }
+    return out;
+}
+
+interface RenameResult {
+    component: string;
+    usage: string;
+}
+
+/**
+ * Renames the prop under `CURSOR` in the component `probe.card` to `newName`
+ * and returns both files as they would read afterwards.
+ *
+ * The files live outside the workspace, in a fresh directory per call: the
+ * workspace fixtures and every other suite's indexes stay untouched, and an
+ * already-open document can never hand back the text of an earlier call.
+ */
+async function renameProbe(component: string, newName: string, usage = ''): Promise<RenameResult | undefined> {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cotton-rename-prop-'));
+    try {
+        const componentFile = path.join(root, 'templates', 'cotton', 'probe', 'card.html');
+        const usageFile = path.join(root, 'pages', 'usage.html');
+        fs.mkdirSync(path.dirname(componentFile), { recursive: true });
+        fs.mkdirSync(path.dirname(usageFile), { recursive: true });
+        const offset = component.indexOf(CURSOR);
+        assert.ok(offset !== -1, 'the component needs a cursor');
+        fs.writeFileSync(componentFile, component.replace(CURSOR, ''), 'utf-8');
+        fs.writeFileSync(usageFile, usage, 'utf-8');
+
+        const componentDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(componentFile));
+        const usageDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(usageFile));
+        const provider = new CottonRenameProvider(fakeIndex([usageFile]));
+        const edit = await provider.provideRenameEdits(componentDoc, componentDoc.positionAt(offset), newName);
+        if (!edit) { return undefined; }
+        return {
+            component: applyEdits(componentDoc, edit.get(componentDoc.uri)),
+            usage: applyEdits(usageDoc, edit.get(usageDoc.uri)),
+        };
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+}
+
+/** What `prepareRename` offers at `CURSOR` in the component `probe.card`. */
+async function prepareProbe(component: string): Promise<string | undefined> {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cotton-rename-prop-'));
+    try {
+        const componentFile = path.join(root, 'templates', 'cotton', 'probe', 'card.html');
+        fs.mkdirSync(path.dirname(componentFile), { recursive: true });
+        fs.writeFileSync(componentFile, component.replace(CURSOR, ''), 'utf-8');
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(componentFile));
+        const provider = new CottonRenameProvider(fakeIndex([]));
+        const result = await provider.prepareRename(doc, doc.positionAt(component.indexOf(CURSOR)));
+        return result?.placeholder;
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+}
+
+/** A component whose `size` prop is renamed from its annotation, so only the
+ *  usage side is under test. */
+const SIZE_COMPONENT = '{# @prop si‸ze:text #}\n<c-vars size="md" />\n<p>{{ size }}</p>';
+const SIZE_RENAMED = '{# @prop scale:text #}\n<c-vars scale="md" />\n<p>{{ scale }}</p>';
+
+suite('Rename Prop — declaration and usages as the scanner reads them', () => {
+
+    test('a > inside a c-vars value does not hide the props after it', async function () {
+        this.timeout(10000);
+        const result = await renameProbe(
+            '<c-vars x-data="{ ok: a > b }" full-wi‸dth />\n<p>{{ full_width }}</p>',
+            'is-wide',
+        );
+        assert.ok(result, 'the rename should run');
+        assert.strictEqual(result!.component, '<c-vars x-data="{ ok: a > b }" is-wide />\n<p>{{ is_wide }}</p>');
+    });
+
+    test('a > inside a usage value does not hide the props after it', async function () {
+        this.timeout(10000);
+        const result = await renameProbe(SIZE_COMPONENT, 'scale', '<c-probe.card x-data="{ ok: a > b }" size="sm" />');
+        assert.ok(result);
+        assert.strictEqual(result!.component, SIZE_RENAMED);
+        assert.strictEqual(result!.usage, '<c-probe.card x-data="{ ok: a > b }" scale="sm" />');
+    });
+
+    test('a commented-out c-vars before the real one is left alone', async function () {
+        this.timeout(10000);
+        const result = await renameProbe(
+            '{# <c-vars size="sm"> #}\n<c-vars si‸ze="md" />\n<p>{{ size }}</p>',
+            'scale',
+        );
+        assert.ok(result);
+        assert.strictEqual(result!.component, '{# <c-vars size="sm"> #}\n<c-vars scale="md" />\n<p>{{ scale }}</p>');
+    });
+
+    test('a prop in a commented-out c-vars is not offered for rename', async function () {
+        this.timeout(10000);
+        const placeholder = await prepareProbe('<!-- <c-vars si‸ze="sm"> -->\n<c-vars size="md" />');
+        assert.strictEqual(placeholder, undefined);
+    });
+
+    test('a prop of a multi-line c-vars is offered and renamed', async function () {
+        this.timeout(10000);
+        const component = '<c-vars\n    variant="primary"\n    si‸ze="md"\n/>\n<p>{{ size }}</p>';
+        assert.strictEqual(await prepareProbe(component), 'size');
+        const result = await renameProbe(component, 'scale');
+        assert.ok(result, 'the rename should run');
+        assert.strictEqual(result!.component, '<c-vars\n    variant="primary"\n    scale="md"\n/>\n<p>{{ scale }}</p>');
+    });
+
+    test('a word inside a c-vars value is not renamed', async function () {
+        this.timeout(10000);
+        const result = await renameProbe('<c-vars label="pick a size here" si‸ze="md" />', 'scale');
+        assert.ok(result);
+        assert.strictEqual(result!.component, '<c-vars label="pick a size here" scale="md" />');
+    });
+
+    test('a commented-out usage before the real one is left alone', async function () {
+        this.timeout(10000);
+        const usage = '<!-- <c-probe.card size="sm" /> -->\n{# <c-probe.card size="sm" /> #}\n<c-probe.card size="md" />';
+        const result = await renameProbe(SIZE_COMPONENT, 'scale', usage);
+        assert.ok(result);
+        assert.strictEqual(
+            result!.usage,
+            '<!-- <c-probe.card size="sm" /> -->\n{# <c-probe.card size="sm" /> #}\n<c-probe.card scale="md" />',
+        );
+    });
+
+    test('a usage inside <script>, an attribute value or prose is not rewritten', async function () {
+        this.timeout(10000);
+        const usage = [
+            `<script>const t = '<c-probe.card size="sm" />';</script>`,
+            `<div title='<c-probe.card size="sm" />'>Set size on c-probe.card size="sm".</div>`,
+            '<c-probe.card size="md" />',
+        ].join('\n');
+        const result = await renameProbe(SIZE_COMPONENT, 'scale', usage);
+        assert.ok(result);
+        assert.strictEqual(result!.usage, usage.replace('<c-probe.card size="md" />', '<c-probe.card scale="md" />'));
+    });
+
+    test('another component whose name starts the same is not a usage', async function () {
+        this.timeout(10000);
+        const usage = '<c-probe.cardx size="sm" />\n<c-probe.card.inner size="sm" />\n<c-probe.card size="md" />';
+        const result = await renameProbe(SIZE_COMPONENT, 'scale', usage);
+        assert.ok(result);
+        assert.strictEqual(result!.usage, '<c-probe.cardx size="sm" />\n<c-probe.card.inner size="sm" />\n<c-probe.card scale="md" />');
+    });
+
+    test('a multi-line usage is renamed', async function () {
+        this.timeout(10000);
+        const result = await renameProbe(SIZE_COMPONENT, 'scale', '<c-probe.card\n    title="t"\n    size="md"\n>body</c-probe.card>');
+        assert.ok(result);
+        assert.strictEqual(result!.usage, '<c-probe.card\n    title="t"\n    scale="md"\n>body</c-probe.card>');
+    });
+
+    test('both the static and the dynamic form are renamed, the colon kept', async function () {
+        this.timeout(10000);
+        const result = await renameProbe(SIZE_COMPONENT, 'scale', '<c-probe.card size="md" />\n<c-probe.card :size="chosen" />');
+        assert.ok(result);
+        assert.strictEqual(result!.usage, '<c-probe.card scale="md" />\n<c-probe.card :scale="chosen" />');
+    });
+
+    test('another attribute ending in the name, or a value holding it, is left alone', async function () {
+        this.timeout(10000);
+        const usage = '<c-probe.card data-size="x" label="any size works" ::size="s" size="md" />';
+        const result = await renameProbe(SIZE_COMPONENT, 'scale', usage);
+        assert.ok(result);
+        assert.strictEqual(result!.usage, '<c-probe.card data-size="x" label="any size works" ::size="s" scale="md" />');
     });
 });
