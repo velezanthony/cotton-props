@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
-import { COTTON_TAG_RE } from '../constants';
+import { COTTON_PREFIX, COTTON_TAG_RE } from '../constants';
 import { escapeRegex } from '../regex';
+import { findTagUsages } from '../tag-scanner';
 import type { UsageIndex } from '../usage-index';
 
 export class CottonReferenceProvider implements vscode.ReferenceProvider {
@@ -26,7 +27,6 @@ export class CottonReferenceProvider implements vscode.ReferenceProvider {
         await this.usageIndex.ready;
 
         const locations: vscode.Location[] = [];
-        const direct = `c-${tag}`;
         const filePaths = this.usageIndex.getFilePaths(tag);
         const dispatchRe = new RegExp(
             `<c-component\\b[^>]*\\bis=(?:"${escapeRegex(tag)}"|'${escapeRegex(tag)}')`,
@@ -38,12 +38,12 @@ export class CottonReferenceProvider implements vscode.ReferenceProvider {
                 const uri = vscode.Uri.file(filePath);
                 const doc = await vscode.workspace.openTextDocument(uri);
                 const text = doc.getText();
-                let idx = 0;
 
-                // Direct `<c-tag>` (and `</c-tag>`) references.
-                while ((idx = text.indexOf(direct, idx)) !== -1) {
-                    locations.push(new vscode.Location(uri, doc.positionAt(idx)));
-                    idx += direct.length;
+                // Direct `<c-tag>`, `</c-tag>` and `<c-tag />` references, as the
+                // shared scanner reads them, so a mention in a comment, script or
+                // value is not one. Each is reported where its `c-` starts.
+                for (const t of findTagUsages(text, tag)) {
+                    locations.push(new vscode.Location(uri, doc.positionAt(t.nameStart - COTTON_PREFIX.length)));
                 }
 
                 // `<c-component is="tag">` dispatch references.

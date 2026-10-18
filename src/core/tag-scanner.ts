@@ -32,7 +32,7 @@
  * Everything here is pure: no `vscode` import, no I/O.
  */
 
-import { COTTON_TAG_PREFIX } from './constants';
+import { COTTON_PREFIX, COTTON_TAG_PREFIX } from './constants';
 
 /** What an attribute is, from Cotton's point of view.
  *  - `static`  — `size="md"`, a plain prop with a literal value.
@@ -318,6 +318,24 @@ const PLAIN_COMMENTS: readonly [string, string][] = [
  */
 export function findCottonTags(text: string): CottonTag[] {
     return lexTemplate(text).heads;
+}
+
+/**
+ * Every direct usage of the component `name` in `text`: its openings, closings
+ * and self-closing tags, as the pairing lexer reads them.
+ *
+ * Renaming a component rewrites these and find-references reports them, so the
+ * two can never disagree with each other or with pairing about what a usage is.
+ * Searching for the string `c-NAME` instead rewrites comments, scripts,
+ * attribute values and prose that merely mention it. The lexer reads the whole
+ * name, so `c-cardx` and `c-card.inner` are other components, not `card`.
+ *
+ * Only a lowercase `c-` counts: the lexer forgives `<C-vars>` as a misspelled
+ * `c-vars`, but Cotton does not render it, so it is not a usage.
+ */
+export function findTagUsages(text: string, name: string): TagToken[] {
+    return lexTemplate(text).tokens.filter(t =>
+        t.name === name && text.startsWith(`${COTTON_PREFIX}${name}`, t.nameStart - COTTON_PREFIX.length));
 }
 
 /** The opening head the cursor sits in. */

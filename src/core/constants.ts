@@ -5,10 +5,14 @@ export const EXTENSION_NAME = 'Cotton Props';
  *  themselves there (`tailwindcss`, `eslint`). */
 export const DIAGNOSTIC_SOURCE = 'cotton-props';
 
-/** The literal prefix used on every Cotton tag (`<c-NAME>`). Keep this
- *  centralised — `.length` calculations in providers should derive from
- *  it so future renames are a one-line change. */
-export const COTTON_TAG_PREFIX = '<c-';
+/** The prefix every Cotton tag name carries (`c-card`, `c-atoms.button`). Keep
+ *  it centralised — offsets and `.length` calculations derive from it, so a
+ *  change is one line instead of a hunt for every literal `'c-'`. */
+export const COTTON_PREFIX = 'c-';
+
+/** How a Cotton tag opens in a template (`<c-NAME>`), derived from
+ *  `COTTON_PREFIX` so the two can never drift apart. */
+export const COTTON_TAG_PREFIX = `<${COTTON_PREFIX}`;
 
 /** File extension Cotton templates use. Centralised so glob patterns,
  *  filename checks, and the `slice(0, -EXT.length)` to derive tag names

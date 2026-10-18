@@ -1,72 +1,90 @@
 import * as assert from 'assert';
-import { buildTagMatchRegex, buildDispatchMatchRegex } from '../../core/rename-handler';
+import { renameUsagesInText, buildDispatchMatchRegex } from '../../core/rename-handler';
 
-suite('buildTagMatchRegex (file-rename word boundary)', () => {
+/** The text after applying the rename edits, back to front so offsets hold. */
+function renamed(text: string, oldTag: string, newTag: string): string {
+    const edits = [...renameUsagesInText(text, oldTag, newTag)].sort((a, b) => b.start - a.start);
+    let out = text;
+    for (const e of edits) { out = out.substring(0, e.start) + e.newText + out.substring(e.end); }
+    return out;
+}
 
-    test('matches exact tag', () => {
-        const re = buildTagMatchRegex('foo');
-        const text = '<c-foo>';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 1);
-        assert.strictEqual(matches[0][0], 'c-foo');
+suite('renameUsagesInText (file-rename usage rewrite)', () => {
+
+    test('renames an exact tag', () => {
+        assert.strictEqual(renamed('<c-foo>', 'foo', 'bar'), '<c-bar>');
     });
 
-    test('regression: does NOT match c-foo inside c-foo-bar', () => {
-        const re = buildTagMatchRegex('foo');
+    test('regression: does NOT touch c-foo-bar', () => {
         const text = '<c-foo-bar></c-foo-bar>';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 0, 'Renaming c-foo must NOT corrupt c-foo-bar');
+        assert.strictEqual(renamed(text, 'foo', 'baz'), text, 'Renaming c-foo must NOT corrupt c-foo-bar');
     });
 
-    test('regression: does NOT match c-foo inside c-foo.child', () => {
-        const re = buildTagMatchRegex('foo');
+    test('regression: does NOT touch c-foo.child', () => {
         const text = '<c-foo.child></c-foo.child>';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 0, 'Renaming c-foo must NOT corrupt c-foo.child');
+        assert.strictEqual(renamed(text, 'foo', 'baz'), text, 'Renaming c-foo must NOT corrupt c-foo.child');
     });
 
-    test('matches both opening and closing tag', () => {
-        const re = buildTagMatchRegex('foo');
-        const text = '<c-foo>content</c-foo>';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 2);
+    test('renames both opening and closing tag', () => {
+        assert.strictEqual(renamed('<c-foo>content</c-foo>', 'foo', 'bar'), '<c-bar>content</c-bar>');
     });
 
-    test('matches self-closing tag', () => {
-        const re = buildTagMatchRegex('atoms.button');
-        const text = '<c-atoms.button />';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 1);
+    test('renames a self-closing tag', () => {
+        assert.strictEqual(renamed('<c-atoms.button />', 'atoms.button', 'atoms.btn'), '<c-atoms.btn />');
     });
 
-    test('matches tag followed by attribute (space boundary)', () => {
-        const re = buildTagMatchRegex('atoms.button');
-        const text = '<c-atoms.button variant="primary">';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 1);
+    test('renames a tag followed by attributes', () => {
+        assert.strictEqual(
+            renamed('<c-atoms.button variant="primary">', 'atoms.button', 'atoms.btn'),
+            '<c-atoms.btn variant="primary">',
+        );
     });
 
-    test('matches tag with dotted path', () => {
-        const re = buildTagMatchRegex('atoms.my-button');
-        const text = '<c-atoms.my-button></c-atoms.my-button>';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 2);
+    test('renames a tag with a dotted path', () => {
+        assert.strictEqual(
+            renamed('<c-atoms.my-button></c-atoms.my-button>', 'atoms.my-button', 'ui.button'),
+            '<c-ui.button></c-ui.button>',
+        );
     });
 
-    test('does not match substring tag with extra dot segment', () => {
-        // Renaming c-atoms.button shouldn't touch c-atoms.button.label
-        const re = buildTagMatchRegex('atoms.button');
+    test('does not touch a tag with an extra dot segment', () => {
         const text = '<c-atoms.button.label />';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 0);
+        assert.strictEqual(renamed(text, 'atoms.button', 'atoms.btn'), text);
     });
 
-    test('handles tag name with regex-special characters safely', () => {
-        // Tag names can contain dots — dot is regex-special. Must be escaped.
-        const re = buildTagMatchRegex('a.b');
-        const text = '<c-axb>';  // should NOT match (dot != any char after escape)
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 0);
+    test('treats a dot in the name literally', () => {
+        const text = '<c-axb>';
+        assert.strictEqual(renamed(text, 'a.b', 'c.d'), text);
+    });
+
+    test('renames a tag written inside a well-formed annotation', () => {
+        assert.strictEqual(
+            renamed('{# @description Wrap it in <c-card> #}', 'card', 'panel'),
+            '{# @description Wrap it in <c-panel> #}',
+        );
+    });
+
+    test('leaves comments, raw text, verbatim, values and prose alone', () => {
+        const text = [
+            '<!-- <c-card></c-card> -->',
+            '{# old <c-card /> #}',
+            '{% comment %}<c-card />{% endcomment %}',
+            '<script>const t = "<c-card />";</script>',
+            '<style>/* <c-card /> */</style>',
+            '{% verbatim %}<c-card />{% endverbatim %}',
+            '<div title="<c-card />" data-x="c-card">x</div>',
+            'Use c-card for panels.',
+            '<c-card />',
+        ].join('\n');
+        const expected = text.replace(/<c-card \/>$/, '<c-panel />');
+        assert.strictEqual(renamed(text, 'card', 'panel'), expected);
+    });
+
+    test('a > inside an attribute value does not hide the tag or its closing', () => {
+        assert.strictEqual(
+            renamed('<c-card x-data="{ ok: a > b }">body</c-card>', 'card', 'panel'),
+            '<c-panel x-data="{ ok: a > b }">body</c-panel>',
+        );
     });
 });
 

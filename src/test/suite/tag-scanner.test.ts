@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { scanTagAttributes, findCottonTags, findTagAtOffset, isValidTagName } from '../../core/tag-scanner';
+import { scanTagAttributes, findCottonTags, findTagAtOffset, findTagUsages, isValidTagName } from '../../core/tag-scanner';
 
 // These fixtures are synthetic. Each one encodes a shape that the previous
 // regex-based reader got wrong: a `>` inside a value truncated the tag body, an
@@ -426,5 +426,68 @@ suite('tag-scanner: findTagAtOffset', () => {
         assert.strictEqual(found?.name, 'card');
         assert.strictEqual(at(`${closed}<c-card :a="1">|`), undefined);
         assert.strictEqual(at(`<c-card :a="1" |>${closed}`)?.name, 'card');
+    });
+});
+
+// ── Usages of one component ──────────────────────────────────────────────────
+//
+// Renaming a component and finding its references both ask "where is c-NAME
+// written as a tag?". The answer has to be the same tags pairing sees, so text
+// that only mentions the name is never rewritten or reported.
+
+suite('tag-scanner: findTagUsages', () => {
+
+    /** Each usage as the text its name range covers, with its kind. */
+    function usages(text: string, name: string): string[] {
+        return findTagUsages(text, name).map(t => `${t.kind}:${text.substring(t.nameStart, t.nameEnd)}@${t.nameStart}`);
+    }
+
+    test('finds openings, closings and self-closing tags with their name ranges', () => {
+        const text = '<c-card>x</c-card><c-card />';
+        assert.deepStrictEqual(usages(text, 'card'), ['open:card@3', 'close:card@13', 'self:card@21']);
+    });
+
+    test('finds a tag written inside a well-formed annotation', () => {
+        const text = '{# @description Wrap it in <c-card> #}';
+        assert.deepStrictEqual(usages(text, 'card'), [`open:card@${text.indexOf('card>')}`]);
+    });
+
+    test('finds nothing inside comments, raw text, verbatim, values or prose', () => {
+        const zones = [
+            '<!-- <c-card></c-card> -->',
+            '{# old <c-card /> #}',
+            '{% comment %}<c-card />{% endcomment %}',
+            '<script>const t = "<c-card />";</script>',
+            '<style>/* <c-card /> */</style>',
+            '{% verbatim %}<c-card />{% endverbatim %}',
+            '<div title="<c-card />">x</div>',
+            '<c-other label="<c-card />" />',
+            'Use c-card for panels, or </c-card if you must.',
+        ];
+        for (const zone of zones) {
+            assert.deepStrictEqual(usages(zone, 'card'), [], zone);
+        }
+    });
+
+    test('a zone does not hide the usages around it', () => {
+        const text = '<c-card /><!-- <c-card /> --><c-card />';
+        assert.deepStrictEqual(usages(text, 'card'), ['self:card@3', `self:card@${text.lastIndexOf('card')}`]);
+    });
+
+    test('matches the whole name only', () => {
+        const text = '<c-cardx></c-cardx><c-card.inner /><c-card-body /><c-a.card />';
+        assert.deepStrictEqual(usages(text, 'card'), []);
+        assert.deepStrictEqual(usages('<c-atoms.button.label />', 'atoms.button'), []);
+        assert.deepStrictEqual(usages('<c-axb />', 'a.b'), []);
+    });
+
+    test('a > inside an attribute value does not hide the tag or its closing', () => {
+        const text = '<c-card x-data="{ ok: a > b }" :n="1 > 0">body</c-card>';
+        assert.deepStrictEqual(usages(text, 'card'), ['open:card@3', `close:card@${text.lastIndexOf('card')}`]);
+    });
+
+    test('only a lowercase c- prefix is a usage', () => {
+        assert.deepStrictEqual(usages('<C-card></C-card>', 'card'), []);
+        assert.deepStrictEqual(usages('<C-vars a="1" />', 'vars'), []);
     });
 });

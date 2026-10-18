@@ -1,4 +1,7 @@
 import * as assert from 'assert';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { CottonReferenceProvider } from '../../core/providers/references';
 import { UsageIndex } from '../../core/usage-index';
@@ -62,5 +65,44 @@ suite('CottonReferenceProvider', () => {
         this.timeout(10000);
         const locations = await referencesAt('<c-atoms.totally-unused-xyz />', 8);
         assert.deepStrictEqual(locations, []);
+    });
+
+    // The file lives outside the workspace and is fed to this suite's own index,
+    // so the workspace fixtures and every other suite's counts stay untouched.
+    test('reports exactly the tags the scanner sees, at their c- prefix', async function () {
+        this.timeout(10000);
+        const tag = 'probe.refs-scanner';
+        const lines = [
+            `<c-${tag} x-data="{ ok: a > b }">body</c-${tag}>`,
+            `{# @description Wrap it in <c-${tag}> #}`,
+            `<!-- <c-${tag} /> -->`,
+            `{# old <c-${tag} /> #}`,
+            `{% comment %}<c-${tag} />{% endcomment %}`,
+            `<script>const t = "<c-${tag} />";</script>`,
+            `<style>/* <c-${tag} /> */</style>`,
+            `{% verbatim %}<c-${tag} />{% endverbatim %}`,
+            `<div title="<c-${tag} />">Use c-${tag} here.</div>`,
+            `<c-${tag}x /><c-${tag}.inner />`,
+        ];
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cotton-refs-'));
+        const file = path.join(dir, 'usages.html');
+        fs.writeFileSync(file, lines.join('\n'), 'utf-8');
+        const uri = vscode.Uri.file(file);
+        index.updateFile(uri, lines.join('\n'));
+        try {
+            const locations = await referencesAt(`<c-${tag} />`, 8);
+            const found = locations
+                .filter(l => l.uri.fsPath === uri.fsPath)
+                .map(l => `${l.range.start.line}:${l.range.start.character}`);
+            const prefix = `c-${tag}`;
+            assert.deepStrictEqual(found, [
+                `0:${lines[0].indexOf(prefix)}`,
+                `0:${lines[0].lastIndexOf(prefix)}`,
+                `1:${lines[1].indexOf(prefix)}`,
+            ]);
+        } finally {
+            index.removeFile(uri);
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     });
 });
