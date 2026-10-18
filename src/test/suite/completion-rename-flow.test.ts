@@ -1,5 +1,5 @@
-import * as assert from 'assert';
 import * as vscode from 'vscode';
+import { waitForText } from './wait-helpers';
 
 // The real editor, end to end: Backspace through a tag name, let the suggest
 // widget come back on its own (the extension re-triggers it on deletion), pick a
@@ -10,7 +10,10 @@ import * as vscode from 'vscode';
 suite('Tag completion over a tag being renamed (real suggest widget)', () => {
 
     const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
-    const SETTLE = 800;
+    // The suggest widget exposes no state a test can read, so the time it needs to
+    // fill after the deletions can only be waited out. What follows the accept is
+    // checked on the document itself.
+    const WIDGET_FILL = 800;
 
     // The widget remembers recent picks by default, which would make the
     // selected item depend on the tests that ran before.
@@ -65,10 +68,9 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
     /** Moves the widget's selection down `steps` items and accepts it, as Tab does. */
     async function pick(steps: number): Promise<void> {
         // Let the widget that the deletions re-opened fill first.
-        await sleep(SETTLE);
+        await sleep(WIDGET_FILL);
         for (let i = 0; i < steps; i++) { await vscode.commands.executeCommand('selectNextSuggestion'); }
         await vscode.commands.executeCommand('acceptSelectedSuggestion');
-        await sleep(SETTLE);
     }
 
     // The list after `<c-molecules.`: card, input-group, paginator, sidebar.
@@ -79,7 +81,7 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
         const editor = await open(START);
         await backspace('card'.length, 150);
         await pick(SIDEBAR);
-        assert.strictEqual(editor.document.getText(), END);
+        await waitForText(editor.document, END);
     });
 
     test('a held Backspace, then another component: one closing, renamed, nothing inserted', async function () {
@@ -87,7 +89,7 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
         const editor = await open(START);
         await holdBackspace('card'.length);
         await pick(SIDEBAR);
-        assert.strictEqual(editor.document.getText(), END);
+        await waitForText(editor.document, END);
     });
 
     test('a tag with no partner gets one empty closing, and the parent is left alone', async function () {
@@ -102,6 +104,6 @@ suite('Tag completion over a tag being renamed (real suggest widget)', () => {
         await vscode.commands.executeCommand('editor.action.triggerSuggest');
         // badge is the only component starting with `ba`.
         await pick(0);
-        assert.strictEqual(doc.getText(), '<c-molecules.card>\n  <c-atoms.badge></c-atoms.badge>\n</c-molecules.card>');
+        await waitForText(doc, '<c-molecules.card>\n  <c-atoms.badge></c-atoms.badge>\n</c-molecules.card>');
     });
 });

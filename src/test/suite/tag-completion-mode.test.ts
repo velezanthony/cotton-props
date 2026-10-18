@@ -1,5 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
+import { waitForQuiet } from './wait-helpers';
 
 // Tag completion has two outcomes when a component is chosen with Tab:
 //   rename — the tag already exists: change its name and its partner's, nothing else;
@@ -69,7 +70,8 @@ suite('Tag completion: rename or create', () => {
         if (item!.command) {
             await vscode.commands.executeCommand(item!.command.command, ...(item!.command.arguments ?? []));
         }
-        await sleep(500);
+        // Several outcomes here are "nothing else changes", which cannot be polled for.
+        await waitForQuiet(doc);
         return doc.getText();
     }
 

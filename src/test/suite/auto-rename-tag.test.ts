@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { waitForIncludes, waitForQuiet, waitForText } from './wait-helpers';
 
 // ── Helpers ──
 
@@ -43,7 +44,8 @@ suite('AutoRenameTag', () => {
         const nameEnd = editor.document.positionAt(alertClose + 2 + 'c-atoms.alert'.length);
 
         await editor.edit(b => b.replace(new vscode.Range(nameStart, nameEnd), 'c-atoms.callout'));
-        await new Promise(r => setTimeout(r, 1500));
+        // Nothing should happen to the other tags: wait for the document to go quiet.
+        await waitForQuiet(editor.document);
 
         const updated = editor.document.getText();
         assert.ok(updated.includes('<c-atoms.button'), 'Button opening tag should be preserved');
@@ -73,12 +75,10 @@ suite('AutoRenameTag', () => {
         const nameEnd = editor.document.positionAt(closeStart + 'c-atoms.badge'.length);
 
         await editor.edit(b => b.replace(new vscode.Range(nameStart, nameEnd), 'c-atoms.icon'));
-        await new Promise(r => setTimeout(r, 1500));
-
-        const updated = editor.document.getText();
-        assert.ok(
-            updated.includes('<c-atoms.icon'),
-            `Opening tag should sync to icon. Got:\n${updated}`
+        await waitForIncludes(
+            editor.document,
+            '<c-atoms.icon',
+            `Opening tag should sync to icon. Got:\n${editor.document.getText()}`,
         );
     });
 });
@@ -94,8 +94,7 @@ suite('AutoRenameTag', () => {
 
 suite('AutoRenameTag: pairing rules', () => {
 
-    /** Time for the extension to see the change and for its counterpart edit to land. */
-    const SETTLE = 500;
+    /** Pause between simulated keystrokes. It paces the input; it is not a wait for the result. */
     const STEP = 150;
     const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -151,9 +150,16 @@ suite('AutoRenameTag: pairing rules', () => {
         await editor.edit(b => b.replace(range(editor, offset, length), text), { undoStopBefore: true, undoStopAfter: true });
     }
 
+    /** Rename and wait for the partner to follow: for expectations that the text BECOMES something. */
+    async function renameTo(editor: vscode.TextEditor, offset: number, length: number, text: string, expected: string): Promise<void> {
+        await type(editor, offset, length, text);
+        await waitForText(editor.document, expected);
+    }
+
+    /** Rename and wait for the document to go quiet: for expectations that nothing else changes. */
     async function rename(editor: vscode.TextEditor, offset: number, length: number, text: string): Promise<string> {
         await type(editor, offset, length, text);
-        await sleep(SETTLE);
+        await waitForQuiet(editor.document);
         return editor.document.getText();
     }
 
@@ -162,34 +168,34 @@ suite('AutoRenameTag: pairing rules', () => {
     test('H1: renaming the opening renames the closing', async function () {
         this.timeout(10000);
         const editor = await open('<c-card>Hola</c-card>');
-        assert.strictEqual(await rename(editor, 3, 4, 'panel'), '<c-panel>Hola</c-panel>');
+        await renameTo(editor, 3, 4, 'panel', '<c-panel>Hola</c-panel>');
     });
 
     test('H1: it stays in step letter by letter, typing and deleting', async function () {
         this.timeout(15000);
         const editor = await open('<c-card>Hola</c-card>');
 
-        await type(editor, 7, 0, 'x'); await sleep(STEP);
-        assert.strictEqual(editor.document.getText(), '<c-cardx>Hola</c-cardx>');
-        await type(editor, 8, 0, 'y'); await sleep(STEP);
-        assert.strictEqual(editor.document.getText(), '<c-cardxy>Hola</c-cardxy>');
-        await type(editor, 8, 1, ''); await sleep(STEP);
-        assert.strictEqual(editor.document.getText(), '<c-cardx>Hola</c-cardx>');
-        await type(editor, 7, 1, ''); await sleep(STEP);
-        assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
+        await type(editor, 7, 0, 'x');
+        await waitForText(editor.document, '<c-cardx>Hola</c-cardx>');
+        await type(editor, 8, 0, 'y');
+        await waitForText(editor.document, '<c-cardxy>Hola</c-cardxy>');
+        await type(editor, 8, 1, '');
+        await waitForText(editor.document, '<c-cardx>Hola</c-cardx>');
+        await type(editor, 7, 1, '');
+        await waitForText(editor.document, '<c-card>Hola</c-card>');
     });
 
     test('H2: renaming the closing renames the opening', async function () {
         this.timeout(10000);
         const editor = await open('<c-card>Hola</c-card>');
-        assert.strictEqual(await rename(editor, at(editor, '</c-card>') + 4, 4, 'panel'), '<c-panel>Hola</c-panel>');
+        await renameTo(editor, at(editor, '</c-card>') + 4, 4, 'panel', '<c-panel>Hola</c-panel>');
     });
 
     test('H2b: only the two names change — attributes, content and nested tags do not', async function () {
         this.timeout(10000);
         const editor = await open('<c-button variant="primary">Guardar <c-icon name="ok" /></c-button>');
-        assert.strictEqual(
-            await rename(editor, 3, 'button'.length, 'link'),
+        await renameTo(
+            editor, 3, 'button'.length, 'link',
             '<c-link variant="primary">Guardar <c-icon name="ok" /></c-link>',
         );
     });
@@ -197,10 +203,7 @@ suite('AutoRenameTag: pairing rules', () => {
     test('H2b: a nested tag with the same name keeps its own pair', async function () {
         this.timeout(10000);
         const editor = await open('<c-box><c-box>x</c-box></c-box>');
-        assert.strictEqual(
-            await rename(editor, 3, 3, 'row'),
-            '<c-row><c-box>x</c-box></c-row>',
-        );
+        await renameTo(editor, 3, 3, 'row', '<c-row><c-box>x</c-box></c-row>');
     });
 
     test('I1: deleting the whole name and typing another keeps the pair in step', async function () {
@@ -214,8 +217,7 @@ suite('AutoRenameTag: pairing rules', () => {
         for (const ch of 'panel') {
             await type(editor, offset++, 0, ch); await sleep(STEP);
         }
-        await sleep(SETTLE);
-        assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
+        await waitForText(editor.document, '<c-panel>Hola</c-panel>');
     });
 
     test('I1: a held Backspace keeps the closing in step on its own', async function () {
@@ -231,8 +233,7 @@ suite('AutoRenameTag: pairing rules', () => {
         const presses: Thenable<unknown>[] = [];
         for (let i = 0; i < 'card'.length; i++) { presses.push(vscode.commands.executeCommand('deleteLeft')); }
         await Promise.all(presses);
-        await sleep(SETTLE);
-        assert.strictEqual(editor.document.getText(), start.replace(/molecules\.card/g, 'molecules.'));
+        await waitForText(editor.document, start.replace(/molecules\.card/g, 'molecules.'));
     });
 
     // ── Typing a new tag is not renaming ──
@@ -245,6 +246,7 @@ suite('AutoRenameTag: pairing rules', () => {
             await type(editor, offset++, 0, ch);
             await sleep(STEP);
         }
+        await waitForQuiet(editor.document);
         assert.strictEqual(editor.document.getText(), '<c-card>\n  <c-b\n</c-card>');
     });
 
@@ -258,6 +260,7 @@ suite('AutoRenameTag: pairing rules', () => {
             await type(editor, offset++, 0, ch);
             await sleep(STEP);
         }
+        await waitForQuiet(editor.document);
         assert.strictEqual(editor.document.getText(), '<c-card>\n  <c-b\n  <p>x</p>\n</c-card>');
     });
 
@@ -269,7 +272,7 @@ suite('AutoRenameTag: pairing rules', () => {
             await type(editor, offset++, 0, ch);
             await sleep(STEP);
         }
-        await sleep(SETTLE);
+        await waitForQuiet(editor.document);
         assert.strictEqual(editor.document.getText(), '<c-card>\n  <c-button>\n</c-card>');
     });
 
@@ -317,7 +320,7 @@ suite('AutoRenameTag: pairing rules', () => {
     test('E2: a parent pair with an orphan inside still renames normally', async function () {
         this.timeout(10000);
         const editor = await open('<c-card><c-row></c-card>');
-        assert.strictEqual(await rename(editor, 3, 4, 'panel'), '<c-panel><c-row></c-panel>');
+        await renameTo(editor, 3, 4, 'panel', '<c-panel><c-row></c-panel>');
     });
 
     test('H9: names that already disagreed before the edit stay independent', async function () {
@@ -345,15 +348,14 @@ suite('AutoRenameTag: pairing rules', () => {
         // is what this makes. The paste command itself reads the OS clipboard,
         // which a headless test host does not reliably share with the extension.
         await paste(editor, 3, 4, 'panel');
-        await sleep(SETTLE);
-        assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
+        await waitForText(editor.document, '<c-panel>Hola</c-panel>');
     });
 
     test('H5: pasting a whole block that brings its own tags touches nothing else', async function () {
         this.timeout(10000);
         const editor = await open('<c-card>\n  \n</c-card>');
         await paste(editor, at(editor, '  \n') + 2, 0, '<c-badge>Ok</c-badge><c-x>1</c-y>');
-        await sleep(SETTLE);
+        await waitForQuiet(editor.document);
         assert.strictEqual(
             editor.document.getText(),
             '<c-card>\n  <c-badge>Ok</c-badge><c-x>1</c-y>\n</c-card>',
@@ -363,15 +365,13 @@ suite('AutoRenameTag: pairing rules', () => {
     test('H5: undo and redo never trigger a rename of their own', async function () {
         this.timeout(15000);
         const editor = await open('<c-card>Hola</c-card>');
-        await rename(editor, 3, 4, 'panel');
+        await renameTo(editor, 3, 4, 'panel', '<c-panel>Hola</c-panel>');
 
         await vscode.commands.executeCommand('undo');
-        await sleep(SETTLE);
-        assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
+        await waitForText(editor.document, '<c-card>Hola</c-card>');
 
         await vscode.commands.executeCommand('redo');
-        await sleep(SETTLE);
-        assert.strictEqual(editor.document.getText(), '<c-panel>Hola</c-panel>');
+        await waitForText(editor.document, '<c-panel>Hola</c-panel>');
     });
 
     test('H5: an undo that beats the sync leaves nothing for it to apply', async function () {
@@ -382,18 +382,18 @@ suite('AutoRenameTag: pairing rules', () => {
         const typing = type(editor, 3, 4, 'panel');
         const undoing = vscode.commands.executeCommand('undo');
         await Promise.all([typing, undoing]);
-        await sleep(SETTLE);
+        // The sync must NOT apply, so there is nothing to wait for but silence.
+        await waitForQuiet(editor.document);
         assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
     });
 
     test('H6: one undo reverts the edit and its sync together', async function () {
         this.timeout(15000);
         const editor = await open('<c-card>Hola</c-card>');
-        assert.strictEqual(await rename(editor, 3, 4, 'panel'), '<c-panel>Hola</c-panel>');
+        await renameTo(editor, 3, 4, 'panel', '<c-panel>Hola</c-panel>');
 
         await vscode.commands.executeCommand('undo');
-        await sleep(SETTLE);
-        assert.strictEqual(editor.document.getText(), '<c-card>Hola</c-card>');
+        await waitForText(editor.document, '<c-card>Hola</c-card>');
     });
 
     test('H7: dropping the c- prefix does not sync, and leaves a closing orphan', async function () {
@@ -414,7 +414,6 @@ suite('AutoRenameTag: pairing rules', () => {
             },
             { undoStopBefore: true, undoStopAfter: false },
         );
-        await sleep(SETTLE);
-        assert.strictEqual(editor.document.getText(), '<c-panel>1</c-panel>\n<c-panel>2</c-panel>');
+        await waitForText(editor.document, '<c-panel>1</c-panel>\n<c-panel>2</c-panel>');
     });
 });

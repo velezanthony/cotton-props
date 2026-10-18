@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { waitForIncludes } from './wait-helpers';
 
 // ── Typing Helpers ──
 
@@ -440,13 +441,10 @@ suite('Incremental Typing: Auto-Rename Tag', () => {
         // edit-driven insert triggers the same code path as user typing.
         const insertPos = new vscode.Position(0, 15);
         await editor.edit(b => b.insert(insertPos, 'x'));
-        // Give the counterpart edit room to land.
-        await new Promise(r => setTimeout(r, 1500));
-
-        const updated = editor.document.getText();
-        assert.ok(
-            updated.includes('</c-atoms.buttonx>'),
-            `Closing tag should be renamed to buttonx. Got:\n${updated}`
+        await waitForIncludes(
+            editor.document,
+            '</c-atoms.buttonx>',
+            `Closing tag should be renamed to buttonx. Got:\n${editor.document.getText()}`,
         );
     });
 });
