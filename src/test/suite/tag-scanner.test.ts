@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { scanTagAttributes, findCottonTags, findTagAtOffset, findTagUsages, findTagNameAt, isValidTagName } from '../../core/tag-scanner';
+import { scanTagAttributes, findCottonTags, findCVars, findTagAtOffset, findTagUsages, findTagNameAt, isValidTagName } from '../../core/tag-scanner';
 
 // These fixtures are synthetic. Each one encodes a shape that the previous
 // regex-based reader got wrong: a `>` inside a value truncated the tag body, an
@@ -555,5 +555,83 @@ suite('tag-scanner: findTagNameAt', () => {
 
     test('reads the whole dotted name', () => {
         assert.strictEqual(nameAt('<c-card.in|ner />'), 'card.inner');
+    });
+});
+
+suite('tag-scanner: findCVars', () => {
+
+    /** Attribute names of the declaration found in `text`, as written. */
+    function declared(text: string): string[] | undefined {
+        return findCVars(text)?.attrs.map(a => a.raw);
+    }
+
+    test('reads the declaration with its offsets', () => {
+        const text = '<div></div>\n<c-vars size="md" :open />\n<p>x</p>';
+        const found = findCVars(text)!;
+        const index = text.indexOf('<c-vars');
+        assert.strictEqual(found.index, index);
+        assert.strictEqual(found.bodyOffset, index + '<c-vars'.length);
+        assert.strictEqual(found.body, ' size="md" :open ');
+        assert.strictEqual(found.selfClosing, true);
+        assert.strictEqual(found.end, text.indexOf('/>') + 2);
+        assert.deepStrictEqual(found.attrs.map(a => [a.raw, a.value]), [['size', 'md'], [':open', undefined]]);
+    });
+
+    test('returns undefined when the file declares nothing', () => {
+        assert.strictEqual(findCVars('<div>{{ size }}</div>'), undefined);
+        assert.strictEqual(findCVars(''), undefined);
+    });
+
+    test('a > inside a value does not end the declaration', () => {
+        assert.deepStrictEqual(declared('<c-vars label="a > b" size="sm" />'), ['label', 'size']);
+        assert.strictEqual(findCVars('<c-vars label="a > b" size="sm" />')!.attrs[0].value, 'a > b');
+    });
+
+    test('a declaration without the self-closing slash is read too', () => {
+        const found = findCVars('<c-vars size="md">\n<div></div>')!;
+        assert.deepStrictEqual(found.attrs.map(a => a.raw), ['size']);
+        assert.strictEqual(found.selfClosing, false);
+    });
+
+    test('a declaration spread over several lines is read whole', () => {
+        assert.deepStrictEqual(declared('<c-vars\n    size="md"\n    label="x > y"\n    :open\n/>'), ['size', 'label', ':open']);
+    });
+
+    test('a <c-vars> in a comment, raw text or an annotation is not the declaration', () => {
+        const zones = [
+            '<!-- <c-vars stale="x" /> -->',
+            '{# <c-vars stale="x" /> #}',
+            '{% comment %}<c-vars stale="x" />{% endcomment %}',
+            '<script>const t = \'<c-vars stale="x" />\';</script>',
+            '<style>/* <c-vars stale="x" /> */</style>',
+            '{% verbatim %}<c-vars stale="x" />{% endverbatim %}',
+            '{# @trigger <c-vars stale="x" /> #}',
+            '{# @prop size:text | description:"write <c-vars stale>" #}',
+            '<div title="<c-vars stale />">x</div>',
+        ];
+        for (const zone of zones) {
+            assert.deepStrictEqual(declared(`${zone}\n<c-vars real="y" />`), ['real'], zone);
+            assert.strictEqual(findCVars(zone), undefined, zone);
+        }
+    });
+
+    test('the first declaration counts', () => {
+        assert.deepStrictEqual(declared('<c-vars first="1" />\n<c-vars second="2" />'), ['first']);
+    });
+
+    test('a declaration whose capitals are wrong is still the declaration', () => {
+        assert.deepStrictEqual(declared('<C-VARS size="md">'), ['size']);
+        assert.deepStrictEqual(declared('<C-vars size="md">'), ['size']);
+        assert.deepStrictEqual(declared('<c-VARS size="md">'), ['size']);
+    });
+
+    test('a closing </c-vars> or another component is not a declaration', () => {
+        assert.strictEqual(findCVars('</c-vars>'), undefined);
+        assert.strictEqual(findCVars('<c-varsity size="md" />'), undefined);
+        assert.strictEqual(findCVars('<c-vars.inner size="md" />'), undefined);
+    });
+
+    test('a declaration still being typed is not read', () => {
+        assert.strictEqual(findCVars('<c-vars size="md"'), undefined);
     });
 });

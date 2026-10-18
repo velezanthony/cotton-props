@@ -210,6 +210,45 @@ suite('Quick Fix: Document prop', () => {
     });
 });
 
+suite('Quick Fix: Document prop next to the real <c-vars>', () => {
+    const tempFixture = 'templates/cotton/test/commented-cvars-fixture.html';
+    let tempFilePath: string;
+
+    suiteSetup(function () {
+        // The commented example sits above the annotations, so placing the new
+        // annotation relative to it would put it above `title`, out of order.
+        tempFilePath = fixturePath(tempFixture);
+        const content = [
+            '<!-- usage: <c-vars title /> -->',
+            '{# @prop title:text | default:"Hello" | description:"Title" #}',
+            '<c-vars title="Hello" extra-attr="test" />',
+            '',
+            '<div>{{ title }} {{ extra_attr }}</div>',
+        ].join('\n');
+        fs.writeFileSync(tempFilePath, content, 'utf-8');
+    });
+
+    suiteTeardown(function () {
+        if (fs.existsSync(tempFilePath)) {
+            fs.unlinkSync(tempFilePath);
+        }
+    });
+
+    test('the annotation goes after the documented props, not above the commented example', async function () {
+        this.timeout(10000);
+
+        const uri = vscode.Uri.file(tempFilePath);
+        const undocDiag = findDiag(await getDiagnostics(tempFixture), DIAG_CODE.UNDOCUMENTED_PROP);
+        assert.ok(undocDiag, 'Should detect extra-attr as undocumented');
+
+        const actions = await getCodeActions(uri, undocDiag!.range);
+        const docAction = findActionByTitle(actions, 'Document prop');
+        assert.ok(docAction?.edit, 'Should have a "Document prop" edit');
+        const [, edits] = docAction!.edit!.entries()[0];
+        assert.strictEqual(edits[0].range.start.line, 2, 'inserted between the title annotation and the real <c-vars>');
+    });
+});
+
 // ── Quick Fix: Missing required props (usage files) ──
 
 suite('Quick Fix: Missing required props', () => {

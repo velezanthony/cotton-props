@@ -2,8 +2,8 @@ import * as vscode from 'vscode';
 import { DIAG_CODE } from '../../../constants';
 import { PROP_BLOCK_RE } from '../../../parser';
 import { attachQuickFix } from '../quick-fix-data';
-import { scanTagAttributes } from '../../../tag-scanner';
-import { findCVarsBody, RAW_DEFAULT_RE } from './_shared';
+import { findCVars } from '../../../tag-scanner';
+import { RAW_DEFAULT_RE } from './_shared';
 
 const HEAD_SELECT_OPTIONS_RE = /^\s*(:?[\w-]+):select\[([^\]]*)\]/;
 const OPTION_LITERAL_RE = /'([^']*)'/g;
@@ -90,14 +90,13 @@ export function checkEnumDefaultOutOfRange(
     }
 
     // ── Check <c-vars> values for any attrs that name a select prop ──
-    const cvars = findCVarsBody(text);
+    const cvars = findCVars(text);
     if (cvars) {
-        const { body, bodyOffset: bodyStart } = cvars;
-        // The shared scanner reads both quote styles and skips Django blocks. The
-        // local pattern this replaces handled only `"..."` or a whitespace-free
-        // token, so `variant='zzz'` was captured WITH its quotes and reported as
-        // the value `'zzz'`, and a comment inside the tag became attributes.
-        for (const attr of scanTagAttributes(body)) {
+        const bodyStart = cvars.bodyOffset;
+        // The shared scanner reads both quote styles and skips Django blocks, so
+        // `variant='zzz'` is the value `zzz`, not `'zzz'` with its quotes, and a
+        // comment inside the tag is not read as attributes.
+        for (const attr of cvars.attrs) {
             if (attr.kind === 'other') { continue; }
             const info = selectProps.get(attr.name);
             if (!info) { continue; }

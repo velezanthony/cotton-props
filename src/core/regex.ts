@@ -1,9 +1,10 @@
 /**
  * Narrow Cotton regexes, each with one specific job (semantic-token
- * highlighting, the `<c-component>` dispatch scan, the `<c-vars>` reader).
+ * highlighting, the `<c-component>` dispatch scan).
  * The canonical reader for a `<c-...>` tag and its attributes is
- * `tag-scanner.ts` (`findCottonTags`/`scanTagAttributes`) — reach for that
- * whenever a scan has to survive a `>` or a quote inside an attribute value.
+ * `tag-scanner.ts` (`findCottonTags`/`scanTagAttributes`, and `findCVars` for
+ * the `<c-vars>` declaration) — reach for that whenever a scan has to survive a
+ * `>` or a quote inside an attribute value.
  *
  * Why factories instead of shared constants: regexes with the `/g` flag
  * carry mutable `lastIndex` state. If two providers shared the same
@@ -44,36 +45,6 @@ export function cottonComponentTagOpenRe(): RegExp {
  */
 export function cottonTagReferenceRe(): RegExp {
     return /<\/?(c-[\w.-]+)/g;
-}
-
-/**
- * Opening `<c-vars ...>` tag (self-closing or not). `\b` blocks `<c-varsx>`;
- * the non-greedy body lets `\s*\/?` claim the self-closing slash. NOT global —
- * callers match the first declaration once. Group [1] = attribute body.
- */
-export function cvarsOpenRe(): RegExp {
-    return /<c-vars\b([^>]*?)\s*\/?>/i;
-}
-
-/**
- * The `<c-vars>` attribute reader used by `parser.ts` and by
- * `diagnostics/component-file-checks.ts` (whose quick-fix payloads come off
- * that same pass). NOT the only reader any more: the parity rules in
- * `diagnostics/rules/` read the same declaration with `scanTagAttributes()`
- * because only the scanner skips Django blocks — see `rules/_shared.ts`.
- * Keep the two in step, or a rule and the parser will disagree about what
- * the declaration says.
- *
- * Supersets django-cotton's runtime (`tag_parser.py`, the real source of
- * truth — not the gallery's double-quote-only `_ATTR`): single OR double
- * quotes, spaces around `=`, unquoted tokens, bare flags, optional `:` prefix.
- * The `[A-Za-z_]` name anchor stops an unquoted value (`count=3`) reading as a
- * phantom prop `3`.
- *
- * Groups: [1] name (incl `:`), [2] "value", [3] 'value', [4] unquoted.
- */
-export function cvarsAttrRe(): RegExp {
-    return /(:?[A-Za-z_][\w-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+)))?/g;
 }
 
 // ── Regex helpers ────────────────────────────────────────────────────────

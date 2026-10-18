@@ -32,7 +32,7 @@
  * Everything here is pure: no `vscode` import, no I/O.
  */
 
-import { COTTON_PREFIX, COTTON_TAG_PREFIX } from './constants';
+import { BUILTIN, COTTON_PREFIX, COTTON_TAG_PREFIX } from './constants';
 
 /** What an attribute is, from Cotton's point of view.
  *  - `static`  — `size="md"`, a plain prop with a literal value.
@@ -231,8 +231,8 @@ export interface TagEnd {
  *  means the author left it open, and swallowing the rest of the document would
  *  be far worse than skipping one tag.
  *
- *  Exported so callers that locate a tag head with their own pattern (the
- *  `<c-vars>` parity rules match case-insensitively) still share this one
+ *  Exported so a caller that already knows where a head starts (tag completion
+ *  asking whether the text after the cursor closes a tag) shares this one
  *  definition of where a tag ends. */
 export function findTagEnd(text: string, from: number): TagEnd | undefined {
     let i = from;
@@ -780,9 +780,9 @@ export function lexTemplate(text: string): TemplateLex {
             // Only an opening `c-vars` is forgiven its capitals; the name is then
             // normalised so callers see `vars` and treat it as self-closing, like
             // any `<c-vars>`.
-            const misspelledVars = opening && name.toLowerCase() === 'vars';
+            const misspelledVars = opening && name.toLowerCase() === BUILTIN.VARS;
             if (m[2] === 'c-' || misspelledVars) {
-                if (misspelledVars) { name = 'vars'; }
+                if (misspelledVars) { name = BUILTIN.VARS; }
                 const start = i;
                 const nameStart = headEnd - name.length;
 
@@ -805,7 +805,7 @@ export function lexTemplate(text: string): TemplateLex {
                     continue;
                 }
                 // `<c-vars>` only declares props: it has no body, with or without `/`.
-                const kind: TagKind = found.selfClosing || name === 'vars' ? 'self' : 'open';
+                const kind: TagKind = found.selfClosing || name === BUILTIN.VARS ? 'self' : 'open';
                 items.push({ token: tokens.length });
                 scopes.push(scope);
                 tokens.push({ kind, name, start, nameStart, nameEnd: headEnd, end: found.gt + 1, partner: -1 });
@@ -824,6 +824,56 @@ export function lexTemplate(text: string): TemplateLex {
     }
 
     return { tokens, scopes, items, ignored, heads, openHeads };
+}
+
+/** A component's `<c-vars>` declaration, as `findCVars` reads it. */
+export interface CVarsDeclaration {
+    /** Offset of the `<`. */
+    index: number;
+    /** Offset of `body` in the source text: one past the tag name. */
+    bodyOffset: number;
+    /** Everything between the name and the closing `>`, with a self-closing `/`
+     *  excluded. `bodyOffset + body.length` is therefore where a new attribute
+     *  goes. */
+    body: string;
+    /** Every attribute in `body`, offsets relative to it. Framework attributes
+     *  (`kind: 'other'`) are kept; prop-facing callers skip them. */
+    attrs: TagAttribute[];
+    selfClosing: boolean;
+    /** Offset one past the closing `>`. */
+    end: number;
+}
+
+/**
+ * The `<c-vars>` that declares the component's props: the first one the
+ * template lexer reads as markup at document level.
+ *
+ * Why the lexer and not a search for `<c-vars`: each reader of the declaration
+ * used to find it its own way, and each could take the wrong one. A `[^>]*?`
+ * body stopped at a `>` inside a value and lost every attribute after it; a
+ * comment blanker missed `<script>` text; a bare `indexOf` found an example in
+ * a comment. A declaration inside an annotation (`{# @trigger <c-vars …> #}`)
+ * is documentation, not this component's props, so only the document scope
+ * counts. The capitals are forgiven, as the lexer forgives them (`<C-VARS>`
+ * can only mean this tag), so every reader sees the declaration the others do.
+ */
+export function findCVars(text: string): CVarsDeclaration | undefined {
+    const { tokens, scopes } = lexTemplate(text);
+    const at = tokens.findIndex((t, i) => t.name === BUILTIN.VARS && t.kind !== 'close' && scopes[i] === 0);
+    if (at === -1) { return undefined; }
+
+    const token = tokens[at];
+    // The lexer already found this tag's end, so the walk cannot fail here.
+    const found = findTagEnd(text, token.nameEnd)!;
+    const body = text.substring(token.nameEnd, found.bodyEnd);
+    return {
+        index: token.start,
+        bodyOffset: token.nameEnd,
+        body,
+        attrs: scanTagAttributes(body),
+        selfClosing: found.selfClosing,
+        end: token.end,
+    };
 }
 
 /** The head at `start`, whose name `name` ends at `bodyOffset`, as a `CottonTag`. */

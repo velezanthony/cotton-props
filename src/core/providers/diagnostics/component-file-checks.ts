@@ -1,17 +1,18 @@
 import * as vscode from 'vscode';
 import { DIAG_CODE } from '../../constants';
 import { toKebab } from '../../naming';
-import { blankComments } from '../../parser';
-import { cvarsAttrRe, cvarsOpenRe } from '../../regex';
+import { findCVars } from '../../tag-scanner';
+import type { CVarsDeclaration, TagAttribute } from '../../tag-scanner';
 import { attachQuickFix } from './quick-fix-data';
 import { nameVariations, SeenDefs } from './shared';
 
 const PROP_DEF_RE = /\{#\s*@prop\s+(:?)([\w-]+):.*?#\}/g;
 
 export interface CVarsInfo {
-    match: RegExpMatchArray;
-    attrs: string;
-    start: number;
+    /** The declaration as the shared scanner read it. */
+    declaration: CVarsDeclaration;
+    /** Its attributes that declare a prop, in source order. */
+    props: TagAttribute[];
     tagRange: vscode.Range;
     names: Set<string>;
     values: Map<string, string | null>;
@@ -19,31 +20,34 @@ export interface CVarsInfo {
 }
 
 export function extractCVarsInfo(document: vscode.TextDocument, text: string): CVarsInfo | undefined {
-    // Blank comments first so a `<c-vars>` mention in one can't shadow the
-    // real tag; same-length blanking keeps match.index aligned with `text`.
-    const match = cvarsOpenRe().exec(blankComments(text));
-    if (!match) { return undefined; }
+    const declaration = findCVars(text);
+    if (!declaration) { return undefined; }
 
-    const attrs = match[1];
-    const start = match.index;
+    // `@click` and `x-on:click` pass straight through Cotton: never a prop.
+    const props = declaration.attrs.filter(a => a.kind !== 'other');
     const tagRange = new vscode.Range(
-        document.positionAt(start),
-        document.positionAt(start + match[0].length),
+        document.positionAt(declaration.index),
+        document.positionAt(declaration.end),
     );
 
     const names = new Set<string>();
     const values = new Map<string, string | null>();
-    for (const cv of attrs.matchAll(cvarsAttrRe())) {
-        const attrName = cv[1].replace(/^:/, '');
-        const attrValue = cv[2] ?? cv[3] ?? cv[4] ?? null;
-        nameVariations(attrName).forEach(v => names.add(v));
-        values.set(attrName, attrValue);
+    for (const attr of props) {
+        nameVariations(attr.name).forEach(v => names.add(v));
+        values.set(attr.name, attr.value ?? null);
     }
 
-    const endOffset = start + match[0].length;
-    const insertOffset = match[0].endsWith('/>') ? endOffset - 2 : endOffset - 1;
+    // The body stops before a self-closing `/`, so its end is where a new
+    // attribute goes with or without one.
+    const insertOffset = declaration.bodyOffset + declaration.body.length;
 
-    return { match, attrs, start, tagRange, names, values, insertOffset };
+    return { declaration, props, tagRange, names, values, insertOffset };
+}
+
+/** Offset in the document of the name of `attr`, a `<c-vars>` attribute,
+ *  including its `:` prefix. */
+function nameOffsetOf(cvars: CVarsInfo, attr: TagAttribute): number {
+    return cvars.declaration.bodyOffset + attr.nameOffset;
 }
 
 export function checkDuplicateProps(
@@ -121,18 +125,20 @@ export function checkDefaultConsistency(
     cvars: CVarsInfo,
 ): vscode.Diagnostic[] {
     const diagnostics: vscode.Diagnostic[] = [];
-    const cVarsFullTag = cvars.match[0];
+    // One entry per name, the last one written winning, as in `values`.
+    const byName = new Map(cvars.props.map(a => [a.name, a]));
 
-    for (const [cVarsName, cVarsValue] of cvars.values) {
+    for (const [cVarsName, attr] of byName) {
+        const cVarsValue = attr.value ?? null;
         const propEntry = [...seenDefs.entries()].find(([propName]) =>
             nameVariations(propName).some(v => nameVariations(cVarsName).includes(v)),
         );
         if (!propEntry) { continue; }
 
         const [, propInfo] = propEntry;
-        const tagIdx = cVarsFullTag.indexOf(cVarsName);
-        const attrIdx = cvars.start + tagIdx;
-        const hasPrefix = tagIdx > 0 && cVarsFullTag[tagIdx - 1] === ':';
+        const hasPrefix = attr.kind === 'dynamic';
+        const fullStart = nameOffsetOf(cvars, attr);
+        const attrIdx = fullStart + (hasPrefix ? 1 : 0);
 
         const buildAttr = (value: string): string => {
             const prefix = hasPrefix ? ':' : '';
@@ -150,7 +156,6 @@ export function checkDefaultConsistency(
                 vscode.DiagnosticSeverity.Information,
             );
             diag.code = DIAG_CODE.SYNC_DEFAULT;
-            const fullStart = attrIdx - (hasPrefix ? 1 : 0);
             attachQuickFix(diag, {
                 kind: 'sync-default',
                 replaceStart: fullStart,
@@ -180,17 +185,16 @@ export function checkDefaultConsistency(
                 vscode.DiagnosticSeverity.Warning,
             );
             diag.code = DIAG_CODE.SYNC_DEFAULT;
-            const fullAttrRe = new RegExp(`(:?${cVarsName})\\s*=\\s*(?:"[^"]*"|'[^']*'|\\w+)`);
-            const fullMatch = cVarsFullTag.match(fullAttrRe);
-            if (fullMatch && fullMatch.index !== undefined) {
-                const fullStart = cvars.start + fullMatch.index;
-                attachQuickFix(diag, {
-                    kind: 'sync-default',
-                    replaceStart: fullStart,
-                    replaceEnd: fullStart + fullMatch[0].length,
-                    newText: buildAttr(propInfo.defaultValue),
-                });
-            }
+            // The whole `name="value"` is replaced, closing quote included. A
+            // declaration's quotes are always closed: the scanner does not find
+            // a tag whose value runs on.
+            const valueEnd = cvars.declaration.bodyOffset + attr.valueOffset! + cVarsValue.length;
+            attachQuickFix(diag, {
+                kind: 'sync-default',
+                replaceStart: fullStart,
+                replaceEnd: valueEnd + (attr.quote ? 1 : 0),
+                newText: buildAttr(propInfo.defaultValue),
+            });
             diagnostics.push(diag);
         }
     }
@@ -210,13 +214,12 @@ export function checkUndocumentedProps(
         nameVariations(propName).forEach(v => docNames.add(v));
     }
 
-    const cVarsFullTag = cvars.match[0];
     let cVarsOrder = 0;
 
-    for (const match of cvars.attrs.matchAll(cvarsAttrRe())) {
-        const isDyn = match[1].startsWith(':');
-        const attrName = match[1].replace(/^:/, '');
-        const attrVal = match[2] ?? match[3] ?? match[4] ?? '';
+    for (const attr of cvars.props) {
+        const isDyn = attr.kind === 'dynamic';
+        const attrName = attr.name;
+        const attrVal = attr.value ?? '';
         cVarsOrder++;
 
         const isDocumented = nameVariations(attrName).some(v => docNames.has(v));
@@ -231,7 +234,7 @@ export function checkUndocumentedProps(
         const defFilter = attrVal !== '' ? ` | default:${guessType === 'text' ? `"${attrVal}"` : attrVal}` : '';
         const suggestion = `{# @prop ${prefix}${propName}:${guessType}${defFilter} | description:"Description" #}`;
 
-        const attrIdx = cvars.start + cVarsFullTag.indexOf(attrName, match.index!);
+        const attrIdx = nameOffsetOf(cvars, attr) + (isDyn ? 1 : 0);
         const diag = new vscode.Diagnostic(
             new vscode.Range(document.positionAt(attrIdx), document.positionAt(attrIdx + attrName.length)),
             `'${attrName}' is not documented. Add:\n${suggestion}`,
@@ -255,18 +258,16 @@ export function checkUnusedProps(
     text: string,
 ): vscode.Diagnostic[] {
     const diagnostics: vscode.Diagnostic[] = [];
-    const cVarsFullStart = text.indexOf(cvars.match[0]);
-    const cVarsCloseIdx = text.indexOf('>', cVarsFullStart);
-    const body = cVarsCloseIdx > 0 ? text.substring(cVarsCloseIdx + 1) : '';
+    const body = text.substring(cvars.declaration.end);
 
     if (!body) { return diagnostics; }
 
-    for (const match of cvars.match[1].matchAll(cvarsAttrRe())) {
-        const varName = match[1].replace(/^:/, '');
+    for (const attr of cvars.props) {
+        const varName = attr.name;
         const isUsed = nameVariations(varName).some(v => body.includes(v));
         if (isUsed) { continue; }
 
-        const varIdx = cVarsFullStart + cvars.match[0].indexOf(varName, match.index!);
+        const varIdx = nameOffsetOf(cvars, attr) + (attr.kind === 'dynamic' ? 1 : 0);
         const unused = new vscode.Diagnostic(
             new vscode.Range(document.positionAt(varIdx), document.positionAt(varIdx + varName.length)),
             `'${varName}' is defined in <c-vars> but never used in the template`,
