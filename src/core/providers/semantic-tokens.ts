@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { cottonTagReferenceRe } from '../regex';
+import { COTTON_PREFIX } from '../constants';
+import { lexTemplate } from '../tag-scanner';
 import { findDynamicAttrValues } from '../helpers';
 
 const TOKEN_TYPES = ['comment', 'keyword', 'variable', 'string'];
@@ -47,10 +48,11 @@ export class CottonSemanticTokenProvider implements vscode.DocumentSemanticToken
             }
         }
 
-        for (const tagMatch of text.matchAll(cottonTagReferenceRe())) {
-            const fullTag = tagMatch[1]; // c-atoms.button
-            const tagOffset = tagMatch.index! + tagMatch[0].length - fullTag.length;
-            this.push(builder, document, tagOffset, fullTag.length, T_KEYWORD);
+        // Openings and closings as the shared scanner reads them, so a `<c-x>`
+        // in a comment, script or value is not tinted as a tag.
+        for (const tag of lexTemplate(text).tokens) {
+            const start = tag.nameStart - COTTON_PREFIX.length;
+            this.push(builder, document, start, tag.nameEnd - start, T_KEYWORD);
         }
 
         // Dynamic `:attr="value"` — tint the value like a Django variable, since

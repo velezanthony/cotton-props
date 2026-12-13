@@ -324,9 +324,10 @@ Cualquier otro `{# … #}` es un comentario normal y se ignora, aunque lleve una
 `@` en medio: la palabra reservada tiene que ir **al principio**.
 
 > **Previsto:** el contenido de las anotaciones se pintará **opaco**, porque es
-> documentación y no código. Hoy `semantic-tokens.ts` pinta todas las `<c-` con
-> su propia regex (`cottonTagReferenceRe`), sin distinguir anotaciones ni
-> comentarios `<!-- -->`. Los semantic tokens no permiten opacidad, así que irá
+> documentación y no código. Hoy `semantic-tokens.ts` pinta las etiquetas que
+> lee el escáner compartido, así que una `<c-` dentro de `<!-- -->` no se pinta,
+> pero una etiqueta dentro de una anotación se pinta como cualquier otra. Los
+> semantic tokens no permiten opacidad, así que irá
 > con una decoración `opacity`, como `dynamic-attr-decorator.ts`. En el mismo
 > cambio, `semantic-tokens.ts` y `folding.ts` aprenden las dos palabras
 > reservadas que aún no conocen (`@description`, `@ignore-unused`).

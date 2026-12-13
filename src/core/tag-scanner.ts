@@ -588,7 +588,7 @@ const HTML_HEAD_RE = /<\/?[A-Za-z][^\s/>{<"'=]*/y;
 
 /** A factory, not a shared constant: a `/g` regex keeps a mutable `lastIndex`,
  *  and one shared instance would let a nested or concurrent scan corrupt
- *  another's cursor. Same reasoning as the factories in `regex.ts`. */
+ *  another's cursor. */
 function rawCloseRe(element: string): RegExp {
     return new RegExp(`</${element}(?=[\\s/>])`, 'gi');
 }

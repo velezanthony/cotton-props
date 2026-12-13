@@ -318,9 +318,9 @@ Any other `{# … #}` is a plain comment and is ignored, even with an `@` in the
 middle: the reserved word has to come **first**.
 
 > **Planned:** annotation content is meant to be drawn **dimmed**, because it is
-> documentation and not code. Today `semantic-tokens.ts` paints every `<c-` with
-> its own regex (`cottonTagReferenceRe`), with no notion of annotations or
-> `<!-- -->` comments. Semantic tokens cannot set opacity, so it will be an
+> documentation and not code. Today `semantic-tokens.ts` paints the tags the
+> shared scanner reads, so a `<c-` inside `<!-- -->` is not painted, but a tag
+> inside an annotation is painted like any other. Semantic tokens cannot set opacity, so it will be an
 > `opacity` decoration, like `dynamic-attr-decorator.ts`. In the same change,
 > `semantic-tokens.ts` and `folding.ts` learn the two reserved words they do not
 > know yet (`@description`, `@ignore-unused`).

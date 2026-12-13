@@ -155,6 +155,11 @@ suite('CottonSemanticTokenProvider', () => {
             const tagKeywords = ofType(tokens, 'keyword').filter(t => t.text === 'c-atoms.button');
             assert.strictEqual(tagKeywords.length, 2, 'expected both open and close tag names tinted');
         });
+
+        test('does NOT tint a <c-...> inside a comment, a script or an attribute value', async () => {
+            const { tokens } = await tokenize('<!-- <c-card> --><script>"<c-card>"</script><div title="<c-card>"></div><c-card />');
+            assert.strictEqual(ofType(tokens, 'keyword').filter(t => t.text === 'c-card').length, 1, 'only the real tag');
+        });
     });
 
     suite('dynamic :attr values', () => {
