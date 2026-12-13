@@ -20,21 +20,6 @@
  */
 
 /**
- * Opening tag for the `<c-component>` dispatcher specifically.
- *
- * Capture groups:
- *   [1] — attribute string (multi-line capable, `` if no attrs)
- *
- * Used by `findIsAttributes()` in `is-context.ts`, the shared helper behind the
- * hover and definition dispatch lookups. Two other dispatch-aware call sites
- * bypass it: `references.ts` builds a tag-specific `is="..."` pattern, and
- * `usage-index.ts` reads dispatch sites off `findCottonTags()`.
- */
-export function cottonComponentTagOpenRe(): RegExp {
-    return /<c-component\b([\s\S]*?)>/g;
-}
-
-/**
  * Reference to a Cotton tag — either an opening `<c-NAME` or closing
  * `</c-NAME` lead-in, NOT requiring a closing `>`. Useful for semantic
  * tokens and rename-style scans where we colour the `c-NAME` identifier

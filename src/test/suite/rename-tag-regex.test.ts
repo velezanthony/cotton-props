@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { renameUsagesInText, buildDispatchMatchRegex } from '../../core/rename-handler';
+import { renameUsagesInText, renameDispatchesInText } from '../../core/rename-handler';
 
 /** The text after applying the rename edits, back to front so offsets hold. */
 function renamed(text: string, oldTag: string, newTag: string): string {
@@ -88,70 +88,52 @@ suite('renameUsagesInText (file-rename usage rewrite)', () => {
     });
 });
 
-suite('buildDispatchMatchRegex (literal is="..." dispatch rename)', () => {
+/** The text after applying the dispatch rename edits, back to front. */
+function renamedDispatches(text: string, oldTag: string, newTag: string): string {
+    const edits = [...renameDispatchesInText(text, oldTag, newTag)].sort((a, b) => b.start - a.start);
+    let out = text;
+    for (const e of edits) { out = out.substring(0, e.start) + e.newText + out.substring(e.end); }
+    return out;
+}
 
-    test('matches single-line literal dispatch and computes value offset', () => {
-        const re = buildDispatchMatchRegex('atoms.button');
-        const text = '<c-component is="atoms.button" />';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 1);
-        const m = matches[0];
-        const valueStart = m.index! + m[1].length;
-        const valueEnd = valueStart + 'atoms.button'.length;
-        assert.strictEqual(text.substring(valueStart, valueEnd), 'atoms.button');
+suite('renameDispatchesInText (literal is="..." dispatch rename)', () => {
+
+    test('renames a single-line literal dispatch', () => {
+        assert.strictEqual(renamedDispatches('<c-component is="atoms.button" />', 'atoms.button', 'atoms.btn'), '<c-component is="atoms.btn" />');
     });
 
-    test('matches multi-line dispatch', () => {
-        const re = buildDispatchMatchRegex('atoms.button');
-        const text = '<c-component\n    is="atoms.button"\n    class="x"\n/>';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 1);
+    test('renames a multi-line dispatch', () => {
+        assert.strictEqual(
+            renamedDispatches('<c-component\n    is="atoms.button"\n    class="x"\n/>', 'atoms.button', 'atoms.btn'),
+            '<c-component\n    is="atoms.btn"\n    class="x"\n/>',
+        );
     });
 
-    test('matches both single and double quoted values', () => {
-        const re = buildDispatchMatchRegex('atoms.button');
-        const text = `<c-component is="atoms.button" /><c-component is='atoms.button' />`;
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 2);
+    test('renames both single and double quoted values', () => {
+        assert.strictEqual(
+            renamedDispatches(`<c-component is="atoms.button" /><c-component is='atoms.button' />`, 'atoms.button', 'atoms.btn'),
+            `<c-component is="atoms.btn" /><c-component is='atoms.btn' />`,
+        );
     });
 
-    test('regression: does NOT match prefix dispatch is="atoms.{{ name }}"', () => {
-        // Prefix dispatches refer to a namespace, not a specific tag. Renaming
-        // one component must not blow up unrelated namespace references.
-        const re = buildDispatchMatchRegex('atoms.button');
-        const text = '<c-component is="atoms.{{ name }}" />';
-        assert.strictEqual([...text.matchAll(re)].length, 0);
+    test('leaves a prefix dispatch, an expression, a longer name and a lookalike name alone', () => {
+        const text = '<c-component is="atoms.{{ name }}" /><c-component :is="atoms.button" /><c-component is="atoms.button.label" /><c-component is="atomsxbutton" />';
+        assert.strictEqual(renamedDispatches(text, 'atoms.button', 'atoms.btn'), text);
     });
 
-    test('regression: does NOT match :is="atoms.button"', () => {
-        // :is is always a Django expression — we can't statically rewrite it.
-        // (Even if the user wrote a literal-looking string, it would mean a
-        // variable lookup at runtime, not a tag name.)
-        const re = buildDispatchMatchRegex('atoms.button');
-        const text = '<c-component :is="atoms.button" />';
-        assert.strictEqual([...text.matchAll(re)].length, 0);
+    test('renames only the dispatch tag, not an earlier c-component without is', () => {
+        assert.strictEqual(
+            renamedDispatches('<c-component foo="bar"><c-component is="atoms.button" />', 'atoms.button', 'atoms.btn'),
+            '<c-component foo="bar"><c-component is="atoms.btn" />',
+        );
     });
 
-    test('regression: does NOT match a substring tag with extra segment', () => {
-        const re = buildDispatchMatchRegex('atoms.button');
-        // The closing quote anchors the value — extra segment after means no match.
-        const text = '<c-component is="atoms.button.label" />';
-        assert.strictEqual([...text.matchAll(re)].length, 0);
+    test('a > inside an earlier value does not hide the dispatch', () => {
+        assert.strictEqual(renamedDispatches('<c-component title="a > b" is="card" />', 'card', 'panel'), '<c-component title="a > b" is="panel" />');
     });
 
-    test('regression: does NOT match across two separate tags', () => {
-        // [^>]*? must stop at the first '>' so we don't span tag boundaries.
-        const re = buildDispatchMatchRegex('atoms.button');
-        const text = '<c-component foo="bar"><c-component is="atoms.button" />';
-        const matches = [...text.matchAll(re)];
-        assert.strictEqual(matches.length, 1);
-        // The match must START at the SECOND <c-component, not the first.
-        assert.ok(matches[0].index! > text.indexOf('<c-component', 1) - 1);
-    });
-
-    test('handles tag name with regex-special characters safely', () => {
-        const re = buildDispatchMatchRegex('a.b');
-        const text = '<c-component is="axb" />';
-        assert.strictEqual([...text.matchAll(re)].length, 0);
+    test('a dispatch in a comment or script, an is= inside a value and data-is are left alone', () => {
+        const text = '<!-- <c-component is="card" /> --><script>"<c-component is=\'card\' />"</script><c-component title=\'x is="card"\' data-is="card" />';
+        assert.strictEqual(renamedDispatches(text, 'card', 'panel'), text);
     });
 });

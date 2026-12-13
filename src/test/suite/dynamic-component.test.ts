@@ -85,3 +85,17 @@ suite('dynamic-component: findIsAttribute', () => {
         assert.strictEqual(m, undefined);
     });
 });
+
+suite('dynamic-component: findIsAttribute — attributes read by the shared scanner', () => {
+
+    test('an is= inside another attribute value is not the is attribute', () => {
+        assert.strictEqual(findIsAttribute(' title=\'x is="card"\''), undefined);
+    });
+
+    test('the is attribute after a value holding is= is still found', () => {
+        const attrs = ' title=\'x is="wrong"\' is="card"';
+        const m = findIsAttribute(attrs);
+        assert.strictEqual(m?.raw, 'card');
+        assert.strictEqual(attrs.substr(m.valueOffset, 4), 'card');
+    });
+});

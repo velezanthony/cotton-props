@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { HTML_GLOB } from './constants';
 import { filePathToTag, getWorkspaceExcludeGlob } from './scanner';
-import { escapeRegex } from './regex';
+import { findDispatchesTo } from './providers/is-context';
 import { findTagUsages } from './tag-scanner';
 import type { UsageIndex } from './usage-index';
 
@@ -23,25 +23,9 @@ export function renameUsagesInText(text: string, oldTag: string, newTag: string)
     return findTagUsages(text, oldTag).map(t => ({ start: t.nameStart, end: t.nameEnd, newText: newTag }));
 }
 
-/**
- * Match `<c-component … is="oldTag" …>` so a tag rename also rewrites the
- * literal dispatch value. The capture group is the prefix up to (and
- * including) the opening quote so we can derive the value's exact offset
- * from `m.index + m[1].length`. `\2` is the backreference matching the
- * opening quote — single or double — so the closing quote stays in sync.
- *
- * Only LITERAL dispatch values are renamed. `is="prefix.{{ var }}"` keeps
- * referring to a namespace (not a specific tag), and `:is="expr"` is a
- * Django expression we can't statically rewrite.
- */
-export function buildDispatchMatchRegex(tag: string): RegExp {
-    // Require whitespace immediately before `is=` so we don't match `:is=`
-    // (Django expression form). `\b` alone treats `:` as a word boundary and
-    // would incorrectly accept the expression form.
-    return new RegExp(
-        `(<c-component\\b[^>]*?\\sis=(["']))${escapeRegex(tag)}\\2`,
-        'g',
-    );
+/** The edits that point every literal `<c-component is="oldTag">` at `newTag`. */
+export function renameDispatchesInText(text: string, oldTag: string, newTag: string): TextEdit[] {
+    return findDispatchesTo(text, oldTag).map(d => ({ start: d.valueStart, end: d.valueEnd, newText: newTag }));
 }
 
 async function buildRenameEdits(files: ReadonlyArray<{ oldUri: vscode.Uri; newUri: vscode.Uri }>, usageIndex?: UsageIndex): Promise<vscode.WorkspaceEdit> {
@@ -52,8 +36,6 @@ async function buildRenameEdits(files: ReadonlyArray<{ oldUri: vscode.Uri; newUr
         const newTag = filePathToTag(file.newUri.fsPath);
 
         if (!oldTag || !newTag || oldTag === newTag) { continue; }
-
-        const dispatchRe = buildDispatchMatchRegex(oldTag);
 
         const htmlFiles = await vscode.workspace.findFiles(HTML_GLOB, getWorkspaceExcludeGlob());
 
@@ -69,15 +51,8 @@ async function buildRenameEdits(files: ReadonlyArray<{ oldUri: vscode.Uri; newUr
                 edits.replace(htmlFile, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.newText);
             }
 
-            // Also rewrite literal `<c-component is="oldTag">` dispatches.
-            for (const m of text.matchAll(dispatchRe)) {
-                const valueStart = m.index! + m[1].length;
-                const valueEnd = valueStart + oldTag.length;
-                edits.replace(
-                    htmlFile,
-                    new vscode.Range(doc.positionAt(valueStart), doc.positionAt(valueEnd)),
-                    newTag,
-                );
+            for (const e of renameDispatchesInText(text, oldTag, newTag)) {
+                edits.replace(htmlFile, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.newText);
             }
         }
     }
