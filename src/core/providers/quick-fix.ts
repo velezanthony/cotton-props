@@ -320,16 +320,10 @@ export class CottonQuickFixProvider implements vscode.CodeActionProvider {
         if (reqDiags.length === 0) { return; }
 
         const firstDiag = reqDiags[0];
-        const tagStart = document.offsetAt(firstDiag.range.start);
-        const fullText = document.getText();
-        const afterTag = fullText.substring(tagStart);
-        const closeIdx = afterTag.indexOf('>');
-
-        if (closeIdx === -1) { return; }
-
-        const isSelfClosing = afterTag[closeIdx - 1] === '/';
-        const insertOffset = tagStart + closeIdx - (isSelfClosing ? 1 : 0);
-        const insertPos = document.positionAt(insertOffset);
+        // The diagnostic already found the tag end with the shared scanner.
+        const data = getQuickFix(firstDiag);
+        if (data?.kind !== 'missing-required') { return; }
+        const insertPos = document.positionAt(data.insertOffset);
 
         const tagNameMatch = firstDiag.message.match(/on '([\w.-]+)'/);
         const tagName = tagNameMatch?.[1];

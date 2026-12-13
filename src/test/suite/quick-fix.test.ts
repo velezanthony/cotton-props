@@ -301,6 +301,37 @@ suite('Quick Fix: Missing required props', () => {
     });
 });
 
+suite('Quick Fix: Missing required props — tag end read by the scanner', () => {
+    const tempFixture = 'pages/required-arrow-fixture.html';
+    const usage = '<c-test.required-comp label="a > b" />';
+    let tempFilePath: string;
+
+    suiteSetup(function () {
+        tempFilePath = fixturePath(tempFixture);
+        fs.writeFileSync(tempFilePath, usage, 'utf-8');
+    });
+
+    suiteTeardown(function () {
+        if (fs.existsSync(tempFilePath)) { fs.unlinkSync(tempFilePath); }
+    });
+
+    test('a > inside a value does not move the insertion into that value', async function () {
+        this.timeout(10000);
+        const reqDiag = (await getDiagnostics(tempFixture)).find(d =>
+            d.code === DIAG_CODE.MISSING_REQUIRED && d.message.includes("'name'"));
+        assert.ok(reqDiag, 'Should detect missing name');
+
+        const uri = vscode.Uri.file(tempFilePath);
+        const action = (await getCodeActions(uri, reqDiag!.range))
+            .find(a => a.title.includes('Add required prop') && a.title.includes('name'));
+        assert.ok(action?.edit, 'Should have an edit for name');
+        const [edit] = action!.edit!.entries()[0][1];
+        const offset = edit.range.start.character;
+        assert.strictEqual(usage.slice(0, offset) + edit.newText + usage.slice(offset),
+            '<c-test.required-comp label="a > b"  name=""/>');
+    });
+});
+
 // ── Quick Fix: Edit integrity ──
 
 suite('Quick Fix: Edit integrity', () => {
