@@ -55,6 +55,7 @@ plugins:
             Testing: Tests
             Architecture: Arquitectura
             Conventions: Convenciones
+            Tag pairing: Emparejado de etiquetas
             Release process: Publicar una versión
             Layer notes: Notas por capa
 
@@ -125,6 +126,7 @@ nav:
       - Testing: docs/contributors/testing.md
       - Architecture: docs/ARCHITECTURE.md
       - Conventions: docs/contributors/conventions.md
+      - Tag pairing: docs/contributors/tag-pairing.md
       - Release process: docs/contributors/release.md
       - Layer notes:
           - providers: src/core/providers/README.md

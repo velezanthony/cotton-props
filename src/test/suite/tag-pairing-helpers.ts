@@ -4,6 +4,7 @@ import { findPartner, scanCottonTags, type TagToken } from '../../core/tag-scann
 // Shared by the tag-pairing suites. Each test name starts with a case ID whose
 // letter is the topic (A basic pairing, B where a tag ends…), so related cases
 // sort together.
+// The case IDs refer to docs/contributors/tag-pairing.md.
 // These suites pin down WHO PAIRS WITH WHOM, the part every feature builds on;
 // what a feature does with the answer is tested with that feature.
 
