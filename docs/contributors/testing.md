@@ -31,6 +31,9 @@ without opening a document.
 
 A test that opens a document to check an offset is testing VS Code.
 
+The tag-pairing suites (`tag-pairing.*.test.ts`) are this shape too, and each
+test is named after a case ID in [Tag pairing](tag-pairing.md).
+
 ### Hosted — when the integration is the thing
 
 Completion actually triggering, hover resolving through the provider chain,

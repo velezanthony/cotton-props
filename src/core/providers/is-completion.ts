@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
-import { EXTENSION_NAME } from '../constants';
+import { BUILTIN, EXTENSION_NAME } from '../constants';
 import { scanComponents, getCachedProps } from '../scanner';
 import { formatPropSummary } from '../formatting';
+import { findValueAtOffset } from '../tag-scanner';
 
 /**
  * Suggests component tag names inside `<c-component is="...">`.
@@ -49,33 +50,14 @@ interface IsValueContext {
     partial: string;
 }
 
-const OPEN_RE = /<c-component\b/g;
-
 export function findIsValueContext(
     document: vscode.TextDocument,
     position: vscode.Position,
 ): IsValueContext | undefined {
-    const line = document.lineAt(position.line).text;
-    const prefix = line.substring(0, position.character);
-
-    // We need to be inside an open `<c-component` tag — find the most recent open
-    // on this line and verify the cursor is inside it (no `>` after).
-    let lastOpen = -1;
-    for (const m of prefix.matchAll(OPEN_RE)) {
-        lastOpen = m.index!;
-    }
-    if (lastOpen === -1) { return undefined; }
-    const afterOpen = prefix.substring(lastOpen);
-    if (afterOpen.includes('>')) { return undefined; }
-
-    // We must be inside an `is="..."` value (not `:is="..."`).
-    // Find the matching `is="` that's open at the cursor.
-    const isMatch = /(^|\s)is=(["'])([^"']*)$/.exec(afterOpen);
-    if (!isMatch) { return undefined; }
-    const valueSoFar = isMatch[3];
-
-    // If the user has already typed `{{` or `{%`, we're past the literal head.
-    if (/\{\{|\{%/.test(valueSoFar)) { return undefined; }
-
-    return { partial: valueSoFar };
+    const found = findValueAtOffset(document.getText(), document.offsetAt(position));
+    // Only the literal `is="..."`: `:is` is an expression.
+    if (found?.tag !== BUILTIN.COMPONENT || found.attribute !== 'is') { return undefined; }
+    // Past a `{{`/`{%` the rest is not a literal target.
+    if (/\{\{|\{%/.test(found.partial)) { return undefined; }
+    return { partial: found.partial };
 }

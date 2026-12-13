@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { waitForIncludes } from './wait-helpers';
 
 // ── Typing Helpers ──
 
@@ -163,7 +164,7 @@ suite('Incremental Typing: Tag Completion', () => {
         }
     });
 
-    test('rename mode completion includes additionalTextEdits for closing tag', async function () {
+    test('over an existing pair the completion replaces only the opening name', async function () {
         this.timeout(15000);
         const editor = await openClean(fixture);
 
@@ -179,18 +180,16 @@ suite('Incremental Typing: Tag Completion', () => {
         const buttonItem = result.items.find(i => getLabel(i).includes('atoms.button'));
         assert.ok(buttonItem, 'Should suggest atoms.button for rename');
 
-        // Should have additionalTextEdits to update closing tag
-        assert.ok(
-            buttonItem!.additionalTextEdits && buttonItem!.additionalTextEdits.length > 0,
-            'Rename completion should include additionalTextEdits for closing tag'
-        );
-
-        // The edit should replace </c-atoms.badge> with </c-atoms.button>
-        const closingEdit = buttonItem!.additionalTextEdits![0];
-        assert.ok(
-            closingEdit.newText.includes('</c-atoms.button>'),
-            `Closing tag edit should be </c-atoms.button>, got: ${closingEdit.newText}`
-        );
+        // The closing is auto-rename's to follow, once the name is in: the item
+        // itself carries no edit for it.
+        assert.strictEqual(buttonItem!.additionalTextEdits, undefined);
+        assert.strictEqual(buttonItem!.insertText, '<c-atoms.button');
+        const range = buttonItem!.range instanceof vscode.Range
+            ? buttonItem!.range
+            : (buttonItem!.range as { replacing: vscode.Range }).replacing;
+        assert.strictEqual(editor.document.getText(range), '<c-atoms.badge');
+        // What runs after it only closes a tag that has no partner.
+        assert.strictEqual(buttonItem!.command?.command, 'cotton.closeCompletedTag');
     });
 
     test('built-in tags appear with c- prefix', async function () {
@@ -433,7 +432,7 @@ suite('Incremental Typing: Auto-Rename Tag', () => {
             doc.lineAt(doc.lineCount - 1).range.end,
         );
         await editor.edit(b => b.replace(fullRange, initialContent));
-        // Wait for the auto-rename debounce to drain on the reset edit.
+        // Let auto-rename take the reset text as its snapshot.
         await new Promise(r => setTimeout(r, 200));
 
         // Insert 'x' right after "button" via editor.edit — `type` command
@@ -442,14 +441,10 @@ suite('Incremental Typing: Auto-Rename Tag', () => {
         // edit-driven insert triggers the same code path as user typing.
         const insertPos = new vscode.Position(0, 15);
         await editor.edit(b => b.insert(insertPos, 'x'));
-        // Auto-rename debounce is 40ms; give it room plus a margin for the
-        // counterpart-edit await chain.
-        await new Promise(r => setTimeout(r, 1500));
-
-        const updated = editor.document.getText();
-        assert.ok(
-            updated.includes('</c-atoms.buttonx>'),
-            `Closing tag should be renamed to buttonx. Got:\n${updated}`
+        await waitForIncludes(
+            editor.document,
+            '</c-atoms.buttonx>',
+            `Closing tag should be renamed to buttonx. Got:\n${editor.document.getText()}`,
         );
     });
 });

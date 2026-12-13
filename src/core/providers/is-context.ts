@@ -1,8 +1,6 @@
-import { BUILTIN, COTTON_TAG_PREFIX } from '../constants';
+import { BUILTIN } from '../constants';
 import { findIsAttribute } from '../dynamic-component';
-import { cottonComponentTagOpenRe } from '../regex';
-
-const COTTON_COMPONENT_PREFIX = `${COTTON_TAG_PREFIX}${BUILTIN.COMPONENT}`;
+import { findCottonTags } from '../tag-scanner';
 
 /**
  * One `is`/`:is` attribute located on a `<c-component>` tag. Offsets are
@@ -22,6 +20,8 @@ export interface IsAttributeMatch {
     valueStart: number;
     /** Offset one past the last character of the value. */
     valueEnd: number;
+    /** Offset of the `<` of the `<c-component>` tag. */
+    tagStart: number;
 }
 
 const INTERP_RE = /\{\{|\{%/;
@@ -30,24 +30,27 @@ const INTERP_RE = /\{\{|\{%/;
  *  Works for single-line slices and full-document scans alike. */
 export function findIsAttributes(text: string): IsAttributeMatch[] {
     const results: IsAttributeMatch[] = [];
-    const re = cottonComponentTagOpenRe();
-    let m;
-    while ((m = re.exec(text)) !== null) {
-        const attrs = m[1] ?? '';
-        const isAttr = findIsAttribute(attrs);
+    for (const tag of findCottonTags(text)) {
+        if (tag.name !== BUILTIN.COMPONENT) { continue; }
+        const isAttr = findIsAttribute(tag.body);
         if (!isAttr) { continue; }
-        const attrsStart = m.index + COTTON_COMPONENT_PREFIX.length;
-        const valueStart = attrsStart + isAttr.valueOffset;
-        const valueEnd = valueStart + isAttr.raw.length;
+        const valueStart = tag.bodyOffset + isAttr.valueOffset;
         results.push({
             value: isAttr.raw,
             expression: isAttr.isExpression,
             hasInterpolation: INTERP_RE.test(isAttr.raw),
             valueStart,
-            valueEnd,
+            valueEnd: valueStart + isAttr.raw.length,
+            tagStart: tag.index,
         });
     }
     return results;
+}
+
+/** The literal `is="tag"` dispatches to `tag`: a prefix names a namespace and
+ *  `:is` is an expression, so neither points at one component. */
+export function findDispatchesTo(text: string, tag: string): IsAttributeMatch[] {
+    return findIsAttributes(text).filter(d => !d.expression && d.value === tag);
 }
 
 /** Backwards-compatible alias — kept so call sites that semantically expect

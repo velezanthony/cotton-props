@@ -185,8 +185,8 @@ cuesta al usuario deshacerlo. Los comandos de `commands/`, `refactor.ts` y
 
 **Factorías de regex, nunca constantes compartidas.** Una regex `/g` arrastra
 `lastIndex` mutable, así que una instancia compartida deja que la iteración de
-un llamante corrompa el cursor de otro. `regex.ts` entrega una instancia nueva
-por llamada.
+un llamante corrompa el cursor de otro. En su lugar, una función crea una
+instancia nueva en cada llamada (`rawCloseRe` en `tag-scanner.ts`).
 
 **Un solo lector canónico por pregunta.** Dos lectores de la misma sintaxis
 divergen, y la divergencia es invisible hasta que una entrada concreta llega

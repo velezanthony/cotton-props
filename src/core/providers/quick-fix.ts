@@ -3,6 +3,8 @@ import { DIAG_CODE } from '../constants';
 import { findComponentFile, getCachedProps } from '../scanner';
 import { nameVariations } from '../naming';
 import { getQuickFix } from './diagnostics/quick-fix-data';
+import { findCVars } from '../tag-scanner';
+import type { CVarsDeclaration } from '../tag-scanner';
 
 export class CottonQuickFixProvider implements vscode.CodeActionProvider {
     provideCodeActions(document: vscode.TextDocument, _range: vscode.Range, context: vscode.CodeActionContext): vscode.CodeAction[] | undefined {
@@ -10,9 +12,9 @@ export class CottonQuickFixProvider implements vscode.CodeActionProvider {
         const text = document.getText();
 
         // ── Component-level fixes (require <c-vars>) ──
-        const cVarsIdx = text.indexOf('<c-vars');
-        if (cVarsIdx !== -1) {
-            this.addComponentFixes(document, text, cVarsIdx, context, actions);
+        const cvars = findCVars(text);
+        if (cvars) {
+            this.addComponentFixes(document, text, cvars, context, actions);
         }
 
         // ── Annotation-level fixes (no <c-vars> needed) ──
@@ -31,7 +33,7 @@ export class CottonQuickFixProvider implements vscode.CodeActionProvider {
     private addComponentFixes(
         document: vscode.TextDocument,
         text: string,
-        cVarsIdx: number,
+        cvars: CVarsDeclaration,
         context: vscode.CodeActionContext,
         actions: vscode.CodeAction[],
     ): void {
@@ -43,19 +45,16 @@ export class CottonQuickFixProvider implements vscode.CodeActionProvider {
             existingProps.push({ name: pm[1], line: pos.line, order: -1 });
         }
 
-        const cVarsLine = text.substring(cVarsIdx, text.indexOf('>', cVarsIdx) + 1);
-        const orderRe = /:?([\w_-]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|\w+))?/g;
-        let orderIdx = 0;
-        let om;
-        while ((om = orderRe.exec(cVarsLine)) !== null) {
-            orderIdx++;
-            const n = om[1];
-            const variants = nameVariations(n);
+        // Counted the way the undocumented-prop diagnostic counts its
+        // `cVarsOrder`, so the two positions compare: 1-based, props only.
+        const declared = cvars.attrs.filter(a => a.kind !== 'other');
+        declared.forEach((attr, i) => {
+            const variants = nameVariations(attr.name);
             const ep = existingProps.find(p => variants.includes(p.name));
-            if (ep) { ep.order = orderIdx; }
-        }
+            if (ep) { ep.order = i + 1; }
+        });
 
-        const cVarsLineNum = document.positionAt(cVarsIdx).line;
+        const cVarsLineNum = document.positionAt(cvars.index).line;
 
         // Document undocumented props
         for (const diag of context.diagnostics) {
@@ -321,16 +320,10 @@ export class CottonQuickFixProvider implements vscode.CodeActionProvider {
         if (reqDiags.length === 0) { return; }
 
         const firstDiag = reqDiags[0];
-        const tagStart = document.offsetAt(firstDiag.range.start);
-        const fullText = document.getText();
-        const afterTag = fullText.substring(tagStart);
-        const closeIdx = afterTag.indexOf('>');
-
-        if (closeIdx === -1) { return; }
-
-        const isSelfClosing = afterTag[closeIdx - 1] === '/';
-        const insertOffset = tagStart + closeIdx - (isSelfClosing ? 1 : 0);
-        const insertPos = document.positionAt(insertOffset);
+        // The diagnostic already found the tag end with the shared scanner.
+        const data = getQuickFix(firstDiag);
+        if (data?.kind !== 'missing-required') { return; }
+        const insertPos = document.positionAt(data.insertOffset);
 
         const tagNameMatch = firstDiag.message.match(/on '([\w.-]+)'/);
         const tagName = tagNameMatch?.[1];

@@ -181,7 +181,8 @@ annoying; a refactor writing a wrong answer costs the user a revert. Commands in
 
 **Regex factories, never shared constants.** A `/g` regex carries mutable
 `lastIndex`, so a shared instance lets one caller's iteration corrupt another's
-cursor. `regex.ts` hands out a fresh instance per call.
+cursor. A function builds a fresh instance per call instead (`rawCloseRe` in
+`tag-scanner.ts`).
 
 **One canonical reader per question.** Two readers of the same syntax drift, and
 the drift is invisible until a specific input hits only one of them. That is the

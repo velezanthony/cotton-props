@@ -10,6 +10,8 @@
  * Django expression we can't evaluate at edit-time.
  */
 
+import { scanTagAttributes } from './tag-scanner';
+
 export type IsAttribute =
     | { kind: 'literal'; target: string }
     | { kind: 'prefix'; prefix: string }
@@ -56,21 +58,10 @@ export interface IsAttributeMatch {
     valueOffset: number;
 }
 
-const IS_ATTR_RE = /(\s)(:?)is=(["'])([^"']*)\3/;
-
 export function findIsAttribute(attrsText: string): IsAttributeMatch | undefined {
-    const m = IS_ATTR_RE.exec(attrsText);
-    if (!m) { return undefined; }
-    const fullMatchStart = m.index;
-    // Layout of m[0]: <leading-ws><:?>is=<quote><value><quote>
-    const leadingWs = m[1].length;     // 1
-    const prefixColon = m[2].length;   // 0 or 1
-    const isLen = 'is='.length;         // 3
-    const quoteLen = m[3].length;       // 1
-    const valueOffset = fullMatchStart + leadingWs + prefixColon + isLen + quoteLen;
-    return {
-        raw: m[4],
-        isExpression: m[2] === ':',
-        valueOffset,
-    };
+    // Only a quoted value is a dispatch target, as before the scanner read it.
+    const attr = scanTagAttributes(attrsText).find(a =>
+        (a.raw === 'is' || a.raw === ':is') && (a.quote === '"' || a.quote === '\''));
+    if (attr?.value === undefined || attr.valueOffset === undefined) { return undefined; }
+    return { raw: attr.value, isExpression: attr.raw === ':is', valueOffset: attr.valueOffset };
 }

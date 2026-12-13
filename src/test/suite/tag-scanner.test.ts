@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { scanTagAttributes, findCottonTags, isValidTagName } from '../../core/tag-scanner';
+import { scanTagAttributes, findCottonTags, findCVars, findTagAtOffset, findTagUsages, findTagNameAt, isValidTagName } from '../../core/tag-scanner';
 
 // These fixtures are synthetic. Each one encodes a shape that the previous
 // regex-based reader got wrong: a `>` inside a value truncated the tag body, an
@@ -281,5 +281,357 @@ suite('tag-scanner: isValidTagName', () => {
 
     test('rejects an empty name', () => {
         assert.strictEqual(isValidTagName(''), false);
+    });
+});
+
+// ── Zones that hold text, not tags ───────────────────────────────────────────
+//
+// What is not a tag for pairing is not a usage for references, hover or
+// "unused" either, so `findCottonTags` skips the same zones as the pairing
+// lexer. A trailing `<c-ok />` proves each scan ran and only the zone was
+// skipped.
+
+suite('tag-scanner: zones that hold text, not tags', () => {
+
+    function tagNames(text: string): string[] {
+        return findCottonTags(`${text}<c-ok />`).map(t => t.name);
+    }
+
+    test('C6: a tag inside <script> is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<script>const t = `<c-a.card>`;</script>'), ['ok']);
+    });
+
+    test('C6: a tag inside <style> is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<style>/* <c-a.card> */</style>'), ['ok']);
+    });
+
+    test('C7: a tag inside {% verbatim %} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{% verbatim %}<c-a.card>{% endverbatim %}'), ['ok']);
+    });
+
+    test('C8: a tag inside the value of a plain HTML attribute is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<div title="<c-a.card>">x</div>'), ['ok']);
+        assert.deepStrictEqual(tagNames(`<a x-html="<c-a.card />">y</a>`), ['ok']);
+    });
+
+    test('C8: a tag inside the value of a Cotton attribute is not a usage', () => {
+        assert.deepStrictEqual(
+            tagNames(`<c-a.outer title="<c-a.inner name='star' />">x</c-a.outer>`),
+            ['a.outer', 'ok'],
+        );
+    });
+
+    test('C5c: the content after @strict / @ignore-unused is not read', () => {
+        assert.deepStrictEqual(tagNames('{# @strict <c-a.card> #}'), ['ok']);
+        assert.deepStrictEqual(tagNames('{# @ignore-unused por ahora <c-a.card /> #}'), ['ok']);
+    });
+
+    test('a script or verbatim region does not hide the tags around it', () => {
+        assert.deepStrictEqual(
+            tagNames('<c-a.one /><script>var x = "<c-a.no>";</script><c-a.two />{% verbatim %}<c-a.no>{% endverbatim %}<c-a.three />'),
+            ['a.one', 'a.two', 'a.three', 'ok'],
+        );
+    });
+});
+
+// ── Text the pairing lexer steps over ────────────────────────────────────────
+//
+// Some text is neither markup nor an ignored zone: Django `{{ }}` and `{% %}`,
+// a comment inside a plain HTML head, the head of a misspelled `<C-vars>` or of
+// a tag with an invalid name. The pairing lexer walks past all of it without
+// reading a tag, so `findCottonTags` must not find one there either.
+
+suite('tag-scanner: text the pairing lexer steps over', () => {
+
+    function tagNames(text: string): string[] {
+        return findCottonTags(`${text}<c-ok />`).map(t => t.name);
+    }
+
+    test('a tag inside a Django {{ }} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{{ "<c-a />" }} <c-b />'), ['b', 'ok']);
+    });
+
+    test('a tag inside a Django {% %} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{% include "x" with c="<c-a />" %}<c-b />'), ['b', 'ok']);
+    });
+
+    test('a tag inside a comment in a plain HTML head is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<div {# <c-a /> #}>x</div>'), ['ok']);
+    });
+
+    test('a tag inside the value of a misspelled <C-vars> is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<C-vars t="<c-a />" />'), ['ok']);
+    });
+
+    // Both are long-standing behaviour, pinned so the change above does not
+    // move them: only a lowercase `c-` head is reported, with its name as
+    // written.
+    test('<C-vars> is not reported and <c-VARS> keeps its name as written', () => {
+        assert.deepStrictEqual(tagNames('<C-vars b />'), ['ok']);
+        assert.deepStrictEqual(tagNames('<c-VARS a="1" />'), ['VARS', 'ok']);
+    });
+
+    test('an annotation tag whose > lies past the closing #} is not a usage', () => {
+        assert.deepStrictEqual(tagNames('{# @description <c-a t="#}"> #}'), ['ok']);
+    });
+
+    // The invalid head is still reported, so diagnostics can call it
+    // malformed; its value is text like any other.
+    test('a tag inside the value of a tag with an invalid name is not a usage', () => {
+        assert.deepStrictEqual(tagNames('<c-... t="<c-a />">'), ['...', 'ok']);
+    });
+});
+
+suite('tag-scanner: findTagAtOffset', () => {
+    function at(marked: string) {
+        return findTagAtOffset(marked.replace('|', ''), marked.indexOf('|'));
+    }
+
+    test('a closed head: inside it, but not past its >', () => {
+        assert.strictEqual(at('<c-a :x="1" |>')?.name, 'a');
+        assert.strictEqual(at('<c-a :x="1">|'), undefined);
+    });
+
+    test('an unterminated head at the cursor is context', () => {
+        const found = at('<c-atoms.button size="md" |');
+        assert.strictEqual(found?.name, 'atoms.button');
+        assert.strictEqual(found?.index, 0);
+        assert.strictEqual(found?.bodyOffset, 15);
+    });
+
+    test('an unterminated head stops at the next tag that opens before the cursor', () => {
+        assert.strictEqual(at('<c-a <div> |'), undefined);
+        assert.strictEqual(at('<c-a <c-b |')?.name, 'b');
+    });
+
+    test('the name is cut at the cursor, and needs one character', () => {
+        assert.strictEqual(at('<c-atoms.bu|tton')?.name, 'atoms.bu');
+        assert.strictEqual(at('<c-|a'), undefined);
+        assert.strictEqual(at('<c-|'), undefined);
+    });
+
+    test('inside an open quoted value of the head is still that head', () => {
+        assert.strictEqual(at('<c-a title="some <c-b |')?.name, 'a');
+    });
+
+    test('a head written in raw text, a comment or a value is not found', () => {
+        assert.strictEqual(at('<script>"<c-a |</script>'), undefined);
+        assert.strictEqual(at('<!-- <c-a | -->'), undefined);
+        assert.strictEqual(at('<div title="<c-a |">'), undefined);
+    });
+
+    test('many closed tags before the cursor do not hide the head it sits in', () => {
+        const closed = '<c-row :a="1 > 0"></c-row>\n'.repeat(500);
+        const found = at(`${closed}<c-card title="x" |`);
+        assert.strictEqual(found?.name, 'card');
+        assert.strictEqual(at(`${closed}<c-card :a="1">|`), undefined);
+        assert.strictEqual(at(`<c-card :a="1" |>${closed}`)?.name, 'card');
+    });
+});
+
+// ── Usages of one component ──────────────────────────────────────────────────
+//
+// Renaming a component and finding its references both ask "where is c-NAME
+// written as a tag?". The answer has to be the same tags pairing sees, so text
+// that only mentions the name is never rewritten or reported.
+
+suite('tag-scanner: findTagUsages', () => {
+
+    /** Each usage as the text its name range covers, with its kind. */
+    function usages(text: string, name: string): string[] {
+        return findTagUsages(text, name).map(t => `${t.kind}:${text.substring(t.nameStart, t.nameEnd)}@${t.nameStart}`);
+    }
+
+    test('finds openings, closings and self-closing tags with their name ranges', () => {
+        const text = '<c-card>x</c-card><c-card />';
+        assert.deepStrictEqual(usages(text, 'card'), ['open:card@3', 'close:card@13', 'self:card@21']);
+    });
+
+    test('finds a tag written inside a well-formed annotation', () => {
+        const text = '{# @description Wrap it in <c-card> #}';
+        assert.deepStrictEqual(usages(text, 'card'), [`open:card@${text.indexOf('card>')}`]);
+    });
+
+    test('finds nothing inside comments, raw text, verbatim, values or prose', () => {
+        const zones = [
+            '<!-- <c-card></c-card> -->',
+            '{# old <c-card /> #}',
+            '{% comment %}<c-card />{% endcomment %}',
+            '<script>const t = "<c-card />";</script>',
+            '<style>/* <c-card /> */</style>',
+            '{% verbatim %}<c-card />{% endverbatim %}',
+            '<div title="<c-card />">x</div>',
+            '<c-other label="<c-card />" />',
+            'Use c-card for panels, or </c-card if you must.',
+        ];
+        for (const zone of zones) {
+            assert.deepStrictEqual(usages(zone, 'card'), [], zone);
+        }
+    });
+
+    test('a zone does not hide the usages around it', () => {
+        const text = '<c-card /><!-- <c-card /> --><c-card />';
+        assert.deepStrictEqual(usages(text, 'card'), ['self:card@3', `self:card@${text.lastIndexOf('card')}`]);
+    });
+
+    test('matches the whole name only', () => {
+        const text = '<c-cardx></c-cardx><c-card.inner /><c-card-body /><c-a.card />';
+        assert.deepStrictEqual(usages(text, 'card'), []);
+        assert.deepStrictEqual(usages('<c-atoms.button.label />', 'atoms.button'), []);
+        assert.deepStrictEqual(usages('<c-axb />', 'a.b'), []);
+    });
+
+    test('a > inside an attribute value does not hide the tag or its closing', () => {
+        const text = '<c-card x-data="{ ok: a > b }" :n="1 > 0">body</c-card>';
+        assert.deepStrictEqual(usages(text, 'card'), ['open:card@3', `close:card@${text.lastIndexOf('card')}`]);
+    });
+
+    test('only a lowercase c- prefix is a usage', () => {
+        assert.deepStrictEqual(usages('<C-card></C-card>', 'card'), []);
+        assert.deepStrictEqual(usages('<C-vars a="1" />', 'vars'), []);
+    });
+});
+
+suite('tag-scanner: findTagNameAt', () => {
+
+    /** The name found under `|` in `marked`, which is removed before scanning. */
+    function nameAt(marked: string): string | undefined {
+        const offset = marked.indexOf('|');
+        const text = marked.replace('|', '');
+        return findTagNameAt(text, offset)?.name;
+    }
+
+    test('resolves an opening, closing and self-closing tag by its name', () => {
+        assert.strictEqual(nameAt('<c-atoms.bu|tton>x</c-atoms.button>'), 'atoms.button');
+        assert.strictEqual(nameAt('<c-atoms.button>x</c-atoms.bu|tton>'), 'atoms.button');
+        assert.strictEqual(nameAt('<c-ic|on />'), 'icon');
+    });
+
+    test('covers the c- prefix and the end of the name, not what comes before the < or after the name', () => {
+        assert.strictEqual(nameAt('|<c-card />'), undefined);
+        assert.strictEqual(nameAt('<|c-card />'), 'card');
+        assert.strictEqual(nameAt('<c|-card />'), 'card');
+        assert.strictEqual(nameAt('<c-|card />'), 'card');
+        assert.strictEqual(nameAt('<c-card| />'), 'card');
+        assert.strictEqual(nameAt('<c-card |/>'), undefined);
+        assert.strictEqual(nameAt('</c|-card>'), 'card');
+    });
+
+    test('resolves a tag on any line of a multi-line document', () => {
+        assert.strictEqual(nameAt('<div>\n  <c-ca|rd>\n  </c-card>\n</div>'), 'card');
+        assert.strictEqual(nameAt('<c-card\n  title="x"\n>\n</c-ca|rd>'), 'card');
+    });
+
+    test('resolves a tag written inside a well-formed annotation', () => {
+        assert.strictEqual(nameAt('{# @description Wrap it in <c-ca|rd> #}'), 'card');
+    });
+
+    test('a c- inside a word is not a tag', () => {
+        assert.strictEqual(nameAt('<music-pl|ayer />'), undefined);
+        assert.strictEqual(nameAt('<div class="music-pl|ayer">x</div>'), undefined);
+    });
+
+    test('a c- inside a comment, raw text, verbatim, value or prose is not a tag', () => {
+        const zones = [
+            '<!-- <c-ca|rd /> -->',
+            '{# old <c-ca|rd /> #}',
+            '{% comment %}<c-ca|rd />{% endcomment %}',
+            '<script>const t = "<c-ca|rd />";</script>',
+            '<style>/* <c-ca|rd /> */</style>',
+            '{% verbatim %}<c-ca|rd />{% endverbatim %}',
+            '<div title="<c-ca|rd />">x</div>',
+            '<c-other label="c-ca|rd" />',
+            'Use c-ca|rd for panels.',
+        ];
+        for (const zone of zones) {
+            assert.strictEqual(nameAt(zone), undefined, zone);
+        }
+    });
+
+    test('only a lowercase c- prefix is a tag', () => {
+        assert.strictEqual(nameAt('<C-ca|rd></C-card>'), undefined);
+        assert.strictEqual(nameAt('<C-va|rs a="1" />'), undefined);
+    });
+
+    test('reads the whole dotted name', () => {
+        assert.strictEqual(nameAt('<c-card.in|ner />'), 'card.inner');
+    });
+});
+
+suite('tag-scanner: findCVars', () => {
+
+    /** Attribute names of the declaration found in `text`, as written. */
+    function declared(text: string): string[] | undefined {
+        return findCVars(text)?.attrs.map(a => a.raw);
+    }
+
+    test('reads the declaration with its offsets', () => {
+        const text = '<div></div>\n<c-vars size="md" :open />\n<p>x</p>';
+        const found = findCVars(text)!;
+        const index = text.indexOf('<c-vars');
+        assert.strictEqual(found.index, index);
+        assert.strictEqual(found.bodyOffset, index + '<c-vars'.length);
+        assert.strictEqual(found.body, ' size="md" :open ');
+        assert.strictEqual(found.selfClosing, true);
+        assert.strictEqual(found.end, text.indexOf('/>') + 2);
+        assert.deepStrictEqual(found.attrs.map(a => [a.raw, a.value]), [['size', 'md'], [':open', undefined]]);
+    });
+
+    test('returns undefined when the file declares nothing', () => {
+        assert.strictEqual(findCVars('<div>{{ size }}</div>'), undefined);
+        assert.strictEqual(findCVars(''), undefined);
+    });
+
+    test('a > inside a value does not end the declaration', () => {
+        assert.deepStrictEqual(declared('<c-vars label="a > b" size="sm" />'), ['label', 'size']);
+        assert.strictEqual(findCVars('<c-vars label="a > b" size="sm" />')!.attrs[0].value, 'a > b');
+    });
+
+    test('a declaration without the self-closing slash is read too', () => {
+        const found = findCVars('<c-vars size="md">\n<div></div>')!;
+        assert.deepStrictEqual(found.attrs.map(a => a.raw), ['size']);
+        assert.strictEqual(found.selfClosing, false);
+    });
+
+    test('a declaration spread over several lines is read whole', () => {
+        assert.deepStrictEqual(declared('<c-vars\n    size="md"\n    label="x > y"\n    :open\n/>'), ['size', 'label', ':open']);
+    });
+
+    test('a <c-vars> in a comment, raw text or an annotation is not the declaration', () => {
+        const zones = [
+            '<!-- <c-vars stale="x" /> -->',
+            '{# <c-vars stale="x" /> #}',
+            '{% comment %}<c-vars stale="x" />{% endcomment %}',
+            '<script>const t = \'<c-vars stale="x" />\';</script>',
+            '<style>/* <c-vars stale="x" /> */</style>',
+            '{% verbatim %}<c-vars stale="x" />{% endverbatim %}',
+            '{# @trigger <c-vars stale="x" /> #}',
+            '{# @prop size:text | description:"write <c-vars stale>" #}',
+            '<div title="<c-vars stale />">x</div>',
+        ];
+        for (const zone of zones) {
+            assert.deepStrictEqual(declared(`${zone}\n<c-vars real="y" />`), ['real'], zone);
+            assert.strictEqual(findCVars(zone), undefined, zone);
+        }
+    });
+
+    test('the first declaration counts', () => {
+        assert.deepStrictEqual(declared('<c-vars first="1" />\n<c-vars second="2" />'), ['first']);
+    });
+
+    test('a declaration whose capitals are wrong is still the declaration', () => {
+        assert.deepStrictEqual(declared('<C-VARS size="md">'), ['size']);
+        assert.deepStrictEqual(declared('<C-vars size="md">'), ['size']);
+        assert.deepStrictEqual(declared('<c-VARS size="md">'), ['size']);
+    });
+
+    test('a closing </c-vars> or another component is not a declaration', () => {
+        assert.strictEqual(findCVars('</c-vars>'), undefined);
+        assert.strictEqual(findCVars('<c-varsity size="md" />'), undefined);
+        assert.strictEqual(findCVars('<c-vars.inner size="md" />'), undefined);
+    });
+
+    test('a declaration still being typed is not read', () => {
+        assert.strictEqual(findCVars('<c-vars size="md"'), undefined);
     });
 });

@@ -14,6 +14,8 @@ Empieza por aquí:
   qué el árbol es ancho y plano en vez de estar por capas
 - **[Convenciones](conventions.es.md)** — comentarios, mensajes de commit, y las
   reglas que sostienen algo en vez de ser estilo
+- **[Emparejado de etiquetas](tag-pairing.es.md)** — qué cierre va con qué
+  apertura, caso a caso; los tests de emparejado llevan el nombre de sus IDs
 - **[Publicar una versión](release.es.md)** — cómo un cambio llega al Marketplace
 
 ## La versión corta

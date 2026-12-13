@@ -31,6 +31,9 @@ abrir un documento.
 
 Un test que abre un documento para comprobar un offset está testeando VS Code.
 
+Las suites de emparejado (`tag-pairing.*.test.ts`) también tienen esa forma, y
+cada test lleva el nombre de un caso de [Emparejado de etiquetas](tag-pairing.es.md).
+
 ### Alojados — cuando lo que pruebas es la integración
 
 Que el autocompletado dispare de verdad, que el hover resuelva por la cadena de

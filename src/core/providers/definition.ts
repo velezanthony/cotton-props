@@ -1,30 +1,26 @@
 import * as vscode from 'vscode';
-import { COTTON_TAG_RE } from '../constants';
+import { COTTON_PREFIX } from '../constants';
 import { findComponentFile } from '../scanner';
+import { findTagNameAt } from '../tag-scanner';
 import { findIsAttributes } from './is-context';
 
 export class DefinitionProvider implements vscode.DefinitionProvider {
     provideDefinition(document: vscode.TextDocument, position: vscode.Position): vscode.DefinitionLink[] | undefined {
-        const line = document.lineAt(position.line).text;
-        const char = position.character;
+        const text = document.getText();
+        const offset = document.offsetAt(position);
 
-        // 1. Direct `<c-tag>` reference under cursor (always on the cursor line).
-        for (const match of line.matchAll(COTTON_TAG_RE)) {
-            if (char < match.index! || char > match.index! + match[0].length) { continue; }
-            const filePath = findComponentFile(match[1]);
+        // 1. Direct `<c-tag>` / `</c-tag>` reference under cursor.
+        const token = findTagNameAt(text, offset);
+        if (token) {
+            const filePath = findComponentFile(token.name);
             if (!filePath) { return undefined; }
-            const nameStart = match.index! + 2;
-            const range = new vscode.Range(
-                new vscode.Position(position.line, nameStart),
-                new vscode.Position(position.line, nameStart + match[1].length),
-            );
+            const range = new vscode.Range(document.positionAt(token.nameStart), document.positionAt(token.nameEnd));
             return linkTo(filePath, range);
         }
 
         // 2. `<c-component is="literal-target">` — scan the whole document so
         //    multi-line tag declarations are covered.
-        const offset = document.offsetAt(position);
-        for (const ctx of findIsAttributes(document.getText())) {
+        for (const ctx of findIsAttributes(text)) {
             if (offset < ctx.valueStart || offset > ctx.valueEnd) { continue; }
             if (ctx.expression || ctx.hasInterpolation) { return undefined; }
             const filePath = findComponentFile(ctx.value);

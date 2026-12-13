@@ -59,4 +59,51 @@ suite('findTagContext', () => {
         const d = doc('<c-my-custom-tag ');
         assert.strictEqual(findTagContext(d, 16), 'my-custom-tag');
     });
+
+    // The cursor is written as `|` so each case reads as the text the user sees.
+    function at(marked: string): string | undefined {
+        const offset = marked.indexOf('|');
+        return findTagContext(doc(marked.replace('|', '')), offset);
+    }
+
+    suite('uses the scanner rules to find the head', () => {
+        test('a tag inside a Django comment in the head is not the current tag', () => {
+            assert.strictEqual(at('<c-atoms.button {# <c-x> #} |'), 'atoms.button');
+        });
+
+        test('a tag inside a quoted value in the head is not the current tag', () => {
+            assert.strictEqual(at('<c-atoms.button title="<c-x>" |'), 'atoms.button');
+        });
+
+        test('a > inside a value does not end the head', () => {
+            assert.strictEqual(at('<c-atoms.button :show="a > b" |'), 'atoms.button');
+        });
+
+        test('a head that is still being typed (no > yet) counts', () => {
+            assert.strictEqual(at('<p>hi</p>\n<c-atoms.button size="md" |'), 'atoms.button');
+        });
+
+        test('inside an HTML comment there is no context', () => {
+            assert.strictEqual(at('<!-- <c-atoms.button |'), undefined);
+            assert.strictEqual(at('<!-- <c-atoms.button | -->'), undefined);
+        });
+
+        test('inside a script or style there is no context', () => {
+            assert.strictEqual(at('<script>var a = "<c-atoms.button |</script>'), undefined);
+            assert.strictEqual(at('<style>/* <c-atoms.button | */</style>'), undefined);
+        });
+
+        test('inside a verbatim block there is no context', () => {
+            assert.strictEqual(at('{% verbatim %}<c-atoms.button |{% endverbatim %}'), undefined);
+        });
+
+        test('inside the value of a plain HTML attribute there is no context', () => {
+            assert.strictEqual(at('<div title="<c-atoms.button |">'), undefined);
+        });
+
+        test('plain text after a closed tag has no context', () => {
+            assert.strictEqual(at('<c-atoms.button :a="x > y">text |'), undefined);
+            assert.strictEqual(at('<c-atoms.button title="<c-x>">text |'), undefined);
+        });
+    });
 });

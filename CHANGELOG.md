@@ -15,6 +15,22 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
   - `djangoCottonProps.dynamicAttr.showExpressionHint` → `cottonProps.dynamicAttr.showExpressionHint`
   - `djangoCottonProps.diagnostics.missingDescription.severity` → `cottonProps.diagnostics.missingDescription.severity`
 
+### Fixed
+
+- **Auto-rename no longer rewrites the wrong tag.** Renaming a Cotton tag now syncs its other half only when the two were a clear pair before you started typing. Typing a new tag inside a parent, renaming a crossed or orphan tag, renaming a tag whose pair is split by a Django `{% if %}`, or having a `>` inside an attribute value no longer touches another tag's closing. Holding Backspace on a tag name no longer leaves the other half with an old name. Undo restores both halves in a single step.
+- **Choosing another component with Tab on an opening tag no longer rewrites the parent's closing tag.** The completion renames both halves only when the tag has a clear pair; with no clear pair it creates an empty `<c-name></c-name>`, keeping any attributes already typed, and never touches an existing closing tag.
+- **A component written inside `<script>`, `<style>`, `{% verbatim %}` or an HTML attribute value is no longer counted as a usage.** Those regions are text, so a `<c-card>` there no longer shows up in references, no longer keeps a component from being flagged as unused, and no longer triggers diagnostics.
+- **A component written inside a Django `{{ }}` or `{% %}`, inside a comment within a tag, or inside the value of a malformed tag is no longer counted as a usage.** That text is Django code or a value, not markup, so a `<c-card>` there no longer shows up in references, no longer keeps a component from being flagged as unused, and no longer triggers diagnostics.
+- **Hover, go to definition and find references no longer fire on text that only looks like a tag.** `class="basic-card"` gave the hover and definition of `card`, and so did a `c-card` inside a comment, a `<script>`, an attribute value or prose.
+- **Renaming a component file no longer rewrites mentions that are not usages.** The `c-NAME` inside comments, `<script>`, `<style>`, `{% verbatim %}`, attribute values and prose stays as written, and find references no longer reports `c-NAMEx` or `c-NAME.inner`.
+- **Prop completion, value completion, prop hover and signature help find the right tag.** A `<c-x>` inside a comment or an attribute value, or a `>` inside a value, no longer sends them to another tag, and a `<c-` inside a comment or `<script>` no longer offers props.
+- **A `>` inside a `<c-vars>` value no longer invents props, and a commented-out `<c-vars>` is no longer taken for the real one.** The component checks and their quick fixes read the same declaration Cotton does.
+- **Renaming a prop renames only the prop.** `data-size`, `::size`, the word inside an attribute value, a CSS class like `text-size-lg`, prose and another component's attribute keep their text; only the declaration, the usages and the places where Django reads the variable (`{{ }}`, `{% %}`, `:attr` expressions) change. A multi-line `<c-vars>` can be renamed too. The unused-prop warning no longer counts those mentions as uses.
+- **The "Add required prop" quick fix no longer breaks a value that contains `>`.** The prop is added after the last attribute instead of inside the value.
+- **`<c-component is="...">` is read the same way everywhere.** Renaming a component, find references, hover and go to definition no longer miss a dispatch after a `>` inside a value, and no longer read one written inside a comment or `<script>`. Find references now counts only a literal `is="card"`, not `:is="card"` or `data-is="card"`.
+- **Completion inside `is="..."` works on multi-line tags** and no longer appears inside comments, `<script>` or another attribute's value.
+- **A `<c-...>` written inside a comment, `<script>` or an attribute value is no longer highlighted as a tag.**
+
 ## [1.0.0] — 2026-09-17
 
 First public release — a complete IntelliSense, validation, and tooling suite for [Django Cotton](https://django-cotton.com/) components in VS Code.

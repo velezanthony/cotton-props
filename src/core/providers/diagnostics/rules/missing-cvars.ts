@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { DIAG_CODE } from '../../../constants';
 import { PROP_BLOCK_RE } from '../../../parser';
 import { attachQuickFix } from '../quick-fix-data';
-import { findCVarsBody } from './_shared';
+import { findCVars } from '../../../tag-scanner';
 
 /**
  * Phase 2.5 — `missing-cvars`.
@@ -26,7 +26,7 @@ export function checkMissingCVars(
     const propMatches = [...text.matchAll(PROP_BLOCK_RE)];
     if (propMatches.length === 0) { return []; }
 
-    if (findCVarsBody(text) !== undefined) { return []; }
+    if (findCVars(text) !== undefined) { return []; }
 
     const firstPropMatch = propMatches[0];
     const lastPropMatch = propMatches[propMatches.length - 1];

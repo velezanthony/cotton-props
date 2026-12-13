@@ -1,7 +1,10 @@
 import * as vscode from 'vscode';
 import { isCottonFile, filePathToTag } from '../scanner';
-import { toSnake, toKebab, nameVariations } from '../naming';
-import { scanTagAttributes } from '../tag-scanner';
+import { toSnake, toKebab } from '../naming';
+import { escapeRegex } from '../regex';
+import { findCVars, findTagEnd, findTagUsages, scanTagAttributes } from '../tag-scanner';
+import { findVariableReferences } from '../template-variables';
+import type { TagAttribute } from '../tag-scanner';
 import type { UsageIndex } from '../usage-index';
 
 interface PropAtPosition {
@@ -56,32 +59,38 @@ export class CottonRenameProvider implements vscode.RenameProvider {
 
         // Check @prop annotation: {# @prop :?name:type... #}
         const propRe = /\{#\s*@prop\s+(:?)([\w-]+):/;
-        const propMatch = line.match(propRe);
+        const propMatch = propRe.exec(line);
         if (propMatch) {
             const isDynamic = propMatch[1] === ':';
             const name = propMatch[2];
-            const nameStart = line.indexOf(name, line.indexOf('@prop') + 5);
-            const nameEnd = nameStart + name.length;
+            // The match ends with the `:` that follows the name.
+            const nameEnd = propMatch.index + propMatch[0].length - 1;
+            const nameStart = nameEnd - name.length;
             if (char >= nameStart && char <= nameEnd) {
                 return { name, isDynamic, range: new vscode.Range(position.line, nameStart, position.line, nameEnd) };
             }
         }
 
-        // Check <c-vars> attribute. Scanning starts after the tag name so
-        // `c-vars` itself can't resolve as a prop, and goes through the shared
-        // scanner so a word inside a default value can't either.
-        const varsMatch = /<c-vars\b/.exec(line);
-        if (varsMatch) {
-            const bodyStart = varsMatch.index + varsMatch[0].length;
-            for (const attr of scanTagAttributes(line.substring(bodyStart))) {
-                if (attr.kind === 'other') { continue; }
-                const isDynamic = attr.kind === 'dynamic';
-                // The range covers the bare name — the `:` prefix stays put.
-                const nameStart = bodyStart + attr.nameOffset + (isDynamic ? 1 : 0);
-                const nameEnd = nameStart + attr.name.length;
-                if (char >= nameStart && char <= nameEnd) {
-                    return { name: toKebab(attr.name), isDynamic, range: new vscode.Range(position.line, nameStart, position.line, nameEnd) };
-                }
+        // Only the declaration's own attributes are props: a `<c-vars>` in a
+        // comment or an example is not, and a declaration may span lines. The
+        // body starts after the tag name, so `c-vars` itself can't resolve as a
+        // prop, and its values are consumed whole, so a word inside one can't
+        // either.
+        const offset = document.offsetAt(position);
+        const cvars = findCVars(document.getText());
+        if (!cvars || offset < cvars.bodyOffset || offset >= cvars.end) { return undefined; }
+
+        for (const attr of cvars.attrs) {
+            if (attr.kind === 'other') { continue; }
+            // The range covers the bare name — the `:` prefix stays put.
+            const nameStart = bareNameOffset(attr, cvars.bodyOffset);
+            const nameEnd = nameStart + attr.name.length;
+            if (offset >= nameStart && offset <= nameEnd) {
+                return {
+                    name: toKebab(attr.name),
+                    isDynamic: attr.kind === 'dynamic',
+                    range: new vscode.Range(document.positionAt(nameStart), document.positionAt(nameEnd)),
+                };
             }
         }
 
@@ -90,7 +99,7 @@ export class CottonRenameProvider implements vscode.RenameProvider {
 
     private renamePropAnnotation(edit: vscode.WorkspaceEdit, document: vscode.TextDocument, text: string, oldName: string, newName: string, isDynamic: boolean): void {
         const prefix = isDynamic ? ':' : '';
-        const pattern = new RegExp(`(\\{#\\s*@prop\\s+)${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(:)`, 'g');
+        const pattern = new RegExp(`(\\{#\\s*@prop\\s+)${escapeRegex(prefix)}${escapeRegex(oldName)}(:)`, 'g');
         let m;
         while ((m = pattern.exec(text)) !== null) {
             const nameStart = m.index + m[1].length + prefix.length;
@@ -103,47 +112,36 @@ export class CottonRenameProvider implements vscode.RenameProvider {
     }
 
     private renameCVarsAttr(edit: vscode.WorkspaceEdit, document: vscode.TextDocument, text: string, oldName: string, newName: string): void {
-        const cVarsMatch = text.match(/<c-vars\s+([^>]*)>/);
-        if (!cVarsMatch) { return; }
+        const cvars = findCVars(text);
+        if (!cvars) { return; }
 
-        const cVarsStart = text.indexOf(cVarsMatch[0]);
-        const attrsStr = cVarsMatch[1];
-
-        for (const oldVariant of nameVariations(oldName)) {
-            const attrRe = new RegExp(`(:?)(${oldVariant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?=\\s|=|>|/)`, 'g');
-            let m;
-            while ((m = attrRe.exec(attrsStr)) !== null) {
-                const nameStart = cVarsStart + cVarsMatch[0].indexOf(attrsStr) + m.index + m[1].length;
-                const nameEnd = nameStart + oldVariant.length;
-                // Preserve original case convention: if c-vars used snake, keep snake
-                const replacement = oldVariant.includes('_') ? toSnake(newName) : toKebab(newName);
-                edit.replace(document.uri,
-                    new vscode.Range(document.positionAt(nameStart), document.positionAt(nameEnd)),
-                    replacement,
-                );
-            }
+        for (const attr of cvars.attrs) {
+            if (!namesProp(attr, oldName)) { continue; }
+            const nameStart = bareNameOffset(attr, cvars.bodyOffset);
+            // Preserve original case convention: if c-vars used snake, keep snake
+            const replacement = attr.name.includes('_') ? toSnake(newName) : toKebab(newName);
+            edit.replace(document.uri,
+                new vscode.Range(document.positionAt(nameStart), document.positionAt(nameStart + attr.name.length)),
+                replacement,
+            );
         }
     }
 
     private renameTemplateBody(edit: vscode.WorkspaceEdit, document: vscode.TextDocument, text: string, oldName: string, newName: string): void {
-        // Template body starts after <c-vars ...>
-        const cVarsMatch = text.match(/<c-vars\s+[^>]*>/);
-        if (!cVarsMatch) { return; }
-        const bodyStart = text.indexOf(cVarsMatch[0]) + cVarsMatch[0].length;
-        const body = text.substring(bodyStart);
+        // Template body starts after the <c-vars> declaration
+        const cvars = findCVars(text);
+        if (!cvars) { return; }
 
         // In Django templates, props are snake_case
         const oldSnake = toSnake(oldName);
         const newSnake = toSnake(newName);
         if (oldSnake === newSnake) { return; }
 
-        // Match prop name as a whole word (not inside another word)
-        const re = new RegExp(`\\b${oldSnake.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g');
-        let m;
-        while ((m = re.exec(body)) !== null) {
-            const absStart = bodyStart + m.index;
+        // Only where Django reads the variable: the same word in a class name,
+        // prose or another component's attribute is not this prop.
+        for (const start of findVariableReferences(text, cvars.end, oldSnake)) {
             edit.replace(document.uri,
-                new vscode.Range(document.positionAt(absStart), document.positionAt(absStart + oldSnake.length)),
+                new vscode.Range(document.positionAt(start), document.positionAt(start + oldSnake.length)),
                 newSnake,
             );
         }
@@ -159,25 +157,20 @@ export class CottonRenameProvider implements vscode.RenameProvider {
                 const doc = await vscode.workspace.openTextDocument(uri);
                 const text = doc.getText();
 
-                // Find all <c-tag ... oldName=... > occurrences
-                const tagRe = new RegExp(`<c-${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s[^>]*)`, 'g');
-                let tagMatch;
-                while ((tagMatch = tagRe.exec(text)) !== null) {
-                    const attrsStr = tagMatch[1];
-                    const attrsStart = tagMatch.index + `<c-${tag}`.length;
-
-                    for (const oldVariant of nameVariations(oldName)) {
-                        // Match :?oldName followed by = or space or >
-                        const attrRe = new RegExp(`(:?)(${oldVariant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?=\\s*=|\\s|>|/)`, 'g');
-                        let attrMatch;
-                        while ((attrMatch = attrRe.exec(attrsStr)) !== null) {
-                            const nameStart = attrsStart + attrMatch.index + attrMatch[1].length;
-                            const nameEnd = nameStart + oldVariant.length;
-                            edit.replace(uri,
-                                new vscode.Range(doc.positionAt(nameStart), doc.positionAt(nameEnd)),
-                                toKebab(newName),
-                            );
-                        }
+                // Usages as the shared scanner reads them, so a mention in a
+                // comment, script or value is not one, and `c-cardx` is not
+                // `c-card`. Only openings and self-closing tags carry attributes.
+                for (const usage of findTagUsages(text, tag)) {
+                    if (usage.kind === 'close') { continue; }
+                    // The lexer already found this tag's end, so the walk cannot fail here.
+                    const bodyEnd = findTagEnd(text, usage.nameEnd)!.bodyEnd;
+                    for (const attr of scanTagAttributes(text.substring(usage.nameEnd, bodyEnd))) {
+                        if (!namesProp(attr, oldName)) { continue; }
+                        const nameStart = bareNameOffset(attr, usage.nameEnd);
+                        edit.replace(uri,
+                            new vscode.Range(doc.positionAt(nameStart), doc.positionAt(nameStart + attr.name.length)),
+                            toKebab(newName),
+                        );
                     }
                 }
             } catch (err) {
@@ -185,4 +178,17 @@ export class CottonRenameProvider implements vscode.RenameProvider {
             }
         }
     }
+}
+
+/** Whether `attr` passes the prop `name`, in either its snake or kebab
+ *  spelling. Framework attributes (`::size`, `@click`) pass through Cotton
+ *  untouched, so they never do. */
+function namesProp(attr: TagAttribute, name: string): boolean {
+    return attr.kind !== 'other' && toKebab(attr.name) === toKebab(name);
+}
+
+/** Offset of `attr`'s bare name in the source, given where its tag body starts:
+ *  past the `:` of the dynamic form, which a rename leaves in place. */
+function bareNameOffset(attr: TagAttribute, bodyOffset: number): number {
+    return bodyOffset + attr.nameOffset + (attr.kind === 'dynamic' ? 1 : 0);
 }

@@ -166,6 +166,17 @@ export default defineDocsConfig({
         },
       },
       {
+        slug: 'docs/contributors/tag-pairing',
+        file: '../docs/contributors/tag-pairing.md',
+        seo: {
+          title: { en: 'Tag pairing cases', es: 'Casos de emparejado de etiquetas' },
+          description: {
+            en: 'Which closing tag goes with which opening in a Django Cotton template, case by case, and the behaviour each case expects. The pairing tests use these IDs.',
+            es: 'Qué cierre va con qué apertura en una plantilla de Django Cotton, caso a caso, y el comportamiento esperado en cada uno. Los tests de emparejado usan estos IDs.',
+          },
+        },
+      },
+      {
         slug: 'docs/contributors/release',
         file: '../docs/contributors/release.md',
         seo: {
@@ -247,6 +258,7 @@ export default defineDocsConfig({
           'docs/contributors/testing',
           'docs/ARCHITECTURE',
           'docs/contributors/conventions',
+          'docs/contributors/tag-pairing',
           'docs/contributors/release',
           {
             label: { en: 'Layer notes', es: 'Notas por capa' },

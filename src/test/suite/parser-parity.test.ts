@@ -279,11 +279,40 @@ suite('Parser Parity (django-cotton-gallery canon)', () => {
         });
 
         test('parseProps c-vars fallback stays free of phantom props', () => {
-            // No @prop → parseProps falls back to <c-vars>, sharing cvarsAttrRe.
+            // No @prop → parseProps falls back to <c-vars>, read by the same scanner.
             const props = parseProps("<c-vars count=3 variant='primary' open />");
             const names = props.map(p => p.cleanName);
             assert.deepStrictEqual(names, ['count', 'variant', 'open']);
             assert.strictEqual(props.find(p => p.cleanName === 'variant')!.defaultValue, 'primary');
+        });
+
+        test('a > inside a value keeps every attribute after it', () => {
+            const result = parseComponent('<c-vars label="a > b" size="sm" />');
+            assert.deepStrictEqual(result.cvars!.attrs.map(a => [a.cleanName, a.value]), [['label', 'a > b'], ['size', 'sm']]);
+        });
+
+        test('parseProps fallback keeps every attribute after a > in a value', () => {
+            const props = parseProps('<c-vars label="a > b" size="sm" />');
+            assert.deepStrictEqual(props.map(p => [p.cleanName, p.defaultValue]), [['label', 'a > b'], ['size', 'sm']]);
+        });
+
+        test('a <c-vars> in raw text or an annotation does not shadow the real one', () => {
+            const sources = [
+                '<script>const tpl = \'<c-vars stale="x" />\';</script>\n<c-vars real="y" />',
+                '{# @trigger <c-vars stale="x" /> #}\n<c-vars real="y" />',
+                '{% comment %}<c-vars stale="x" />{% endcomment %}\n<c-vars real="y" />',
+            ];
+            for (const src of sources) {
+                assert.deepStrictEqual(parseComponent(src).cvars!.attrs.map(a => a.cleanName), ['real'], src);
+                assert.deepStrictEqual(parseProps(src).map(p => p.cleanName), ['real'], src);
+            }
+        });
+
+        test('a multi-line declaration reports the line of each attribute', () => {
+            const src = '{# @prop size:text #}\n<c-vars\n    size="md"\n    label="x > y"\n/>';
+            const cvars = parseComponent(src).cvars!;
+            assert.strictEqual(cvars.line, 2);
+            assert.deepStrictEqual(cvars.attrs.map(a => [a.cleanName, a.line]), [['size', 3], ['label', 4]]);
         });
 
         test('returns null when no <c-vars> tag in source', () => {

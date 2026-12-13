@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { findIsAttributeInLine, findIsAttributes } from '../../core/providers/is-context';
+import { findDispatchesTo, findIsAttributeInLine, findIsAttributes } from '../../core/providers/is-context';
 
 suite('is-context: findIsAttributeInLine', () => {
 
@@ -98,5 +98,41 @@ suite('is-context: findIsAttributes — multi-line tag declarations', () => {
         // An open <c-component with no closing > should not produce a match.
         const text = '<c-component\n    is="icons.foo"';
         assert.strictEqual(findIsAttributes(text).length, 0);
+    });
+});
+
+suite('is-context: findIsAttributes — tags read by the shared scanner', () => {
+
+    test('a > inside an earlier value does not hide the is attribute', () => {
+        const text = '<c-component title="a > b" is="card" />';
+        const [match] = findIsAttributes(text);
+        assert.strictEqual(match?.value, 'card');
+        assert.strictEqual(text.substring(match.valueStart, match.valueEnd), 'card');
+    });
+
+    test('a dispatch inside a comment, a script or an attribute value is not read', () => {
+        const text = '<!-- <c-component is="card" /> --><script>"<c-component is=\'card\' />"</script><div title=\'<c-component is="card" />\'></div>';
+        assert.deepStrictEqual(findIsAttributes(text), []);
+    });
+
+    test('an is= written inside another attribute value is not the dispatch target', () => {
+        assert.deepStrictEqual(findIsAttributes('<c-component title=\'x is="card"\' />'), []);
+    });
+
+    test('data-is is not the dispatch attribute', () => {
+        assert.deepStrictEqual(findIsAttributes('<c-component data-is="card" />'), []);
+    });
+
+    test('tagStart points at the opening < of the dispatch tag', () => {
+        const text = '<p>x</p><c-component is="card" />';
+        assert.strictEqual(findIsAttributes(text)[0]?.tagStart, text.indexOf('<c-component'));
+    });
+});
+
+suite('is-context: findDispatchesTo — literal dispatches to one component', () => {
+
+    test('only a literal is="tag" points at the component', () => {
+        const text = '<c-component is="card" /><c-component :is="card" /><c-component is="card.{{ x }}" /><c-component data-is="card" /><c-component is="cards" />';
+        assert.deepStrictEqual(findDispatchesTo(text, 'card').map(d => d.tagStart), [0]);
     });
 });

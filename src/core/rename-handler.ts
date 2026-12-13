@@ -1,33 +1,31 @@
 import * as vscode from 'vscode';
 import { HTML_GLOB } from './constants';
 import { filePathToTag, getWorkspaceExcludeGlob } from './scanner';
-import { escapeRegex } from './regex';
+import { findDispatchesTo } from './providers/is-context';
+import { findTagUsages } from './tag-scanner';
 import type { UsageIndex } from './usage-index';
 
-/** Match c-<tag> only when followed by a non-tag-name char — prevents c-foo from matching inside c-foo-bar. */
-export function buildTagMatchRegex(tag: string): RegExp {
-    return new RegExp(`c-${escapeRegex(tag)}(?![\\w.-])`, 'g');
+/** One replacement in a template, by offset. */
+export interface TextEdit {
+    start: number;
+    end: number;
+    newText: string;
 }
 
 /**
- * Match `<c-component … is="oldTag" …>` so a tag rename also rewrites the
- * literal dispatch value. The capture group is the prefix up to (and
- * including) the opening quote so we can derive the value's exact offset
- * from `m.index + m[1].length`. `\2` is the backreference matching the
- * opening quote — single or double — so the closing quote stays in sync.
+ * The edits that point every direct usage of `oldTag` in `text` at `newTag`.
  *
- * Only LITERAL dispatch values are renamed. `is="prefix.{{ var }}"` keeps
- * referring to a namespace (not a specific tag), and `:is="expr"` is a
- * Django expression we can't statically rewrite.
+ * Only the name is replaced, never the `<c-` around it, and only where the
+ * shared scanner reads a tag: a text search for `c-oldTag` would also rewrite
+ * comments, scripts, attribute values and prose that merely mention it.
  */
-export function buildDispatchMatchRegex(tag: string): RegExp {
-    // Require whitespace immediately before `is=` so we don't match `:is=`
-    // (Django expression form). `\b` alone treats `:` as a word boundary and
-    // would incorrectly accept the expression form.
-    return new RegExp(
-        `(<c-component\\b[^>]*?\\sis=(["']))${escapeRegex(tag)}\\2`,
-        'g',
-    );
+export function renameUsagesInText(text: string, oldTag: string, newTag: string): TextEdit[] {
+    return findTagUsages(text, oldTag).map(t => ({ start: t.nameStart, end: t.nameEnd, newText: newTag }));
+}
+
+/** The edits that point every literal `<c-component is="oldTag">` at `newTag`. */
+export function renameDispatchesInText(text: string, oldTag: string, newTag: string): TextEdit[] {
+    return findDispatchesTo(text, oldTag).map(d => ({ start: d.valueStart, end: d.valueEnd, newText: newTag }));
 }
 
 async function buildRenameEdits(files: ReadonlyArray<{ oldUri: vscode.Uri; newUri: vscode.Uri }>, usageIndex?: UsageIndex): Promise<vscode.WorkspaceEdit> {
@@ -39,10 +37,6 @@ async function buildRenameEdits(files: ReadonlyArray<{ oldUri: vscode.Uri; newUr
 
         if (!oldTag || !newTag || oldTag === newTag) { continue; }
 
-        const tagRe = buildTagMatchRegex(oldTag);
-        const dispatchRe = buildDispatchMatchRegex(oldTag);
-        const newPattern = `c-${newTag}`;
-
         const htmlFiles = await vscode.workspace.findFiles(HTML_GLOB, getWorkspaceExcludeGlob());
 
         for (const htmlFile of htmlFiles) {
@@ -53,21 +47,12 @@ async function buildRenameEdits(files: ReadonlyArray<{ oldUri: vscode.Uri; newUr
 
             if (usageIndex) { usageIndex.updateFile(htmlFile, text); }
 
-            for (const m of text.matchAll(tagRe)) {
-                const start = doc.positionAt(m.index!);
-                const end = doc.positionAt(m.index! + m[0].length);
-                edits.replace(htmlFile, new vscode.Range(start, end), newPattern);
+            for (const e of renameUsagesInText(text, oldTag, newTag)) {
+                edits.replace(htmlFile, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.newText);
             }
 
-            // Also rewrite literal `<c-component is="oldTag">` dispatches.
-            for (const m of text.matchAll(dispatchRe)) {
-                const valueStart = m.index! + m[1].length;
-                const valueEnd = valueStart + oldTag.length;
-                edits.replace(
-                    htmlFile,
-                    new vscode.Range(doc.positionAt(valueStart), doc.positionAt(valueEnd)),
-                    newTag,
-                );
+            for (const e of renameDispatchesInText(text, oldTag, newTag)) {
+                edits.replace(htmlFile, new vscode.Range(doc.positionAt(e.start), doc.positionAt(e.end)), e.newText);
             }
         }
     }

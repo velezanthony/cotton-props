@@ -13,6 +13,8 @@ Start here:
   tree is wide and shallow rather than layered
 - **[Conventions](conventions.md)** — comments, commit messages, and the rules
   that are load-bearing rather than stylistic
+- **[Tag pairing](tag-pairing.md)** — which closing goes with which opening,
+  case by case; the pairing tests are named after its IDs
 - **[Release process](release.md)** — how a change reaches the Marketplace
 
 ## The short version

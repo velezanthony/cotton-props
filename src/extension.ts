@@ -28,7 +28,7 @@ import {
 } from './core/providers';
 import { ComponentTreeProvider, CottonTreeDecorationProvider, ComponentDetailProvider, ComponentItem, CottonDropEditProvider, COTTON_DRAG_MIME } from './core/views';
 import { createRenameHandler, createDeleteHandler } from './core/rename-handler';
-import { wrapWithComponent, extractComponent, findExtractablePatterns } from './core/commands';
+import { wrapWithComponent, extractComponent, findExtractablePatterns, closeCompletedTag } from './core/commands';
 import { UsageIndex } from './core/usage-index';
 
 const DIAGNOSTIC_DEBOUNCE_MS = 300;
@@ -157,6 +157,7 @@ export function activate(context: vscode.ExtensionContext) {
         vscode.commands.registerCommand(COMMANDS.WRAP_WITH_COMPONENT, wrapWithComponent),
         vscode.commands.registerCommand(COMMANDS.EXTRACT_COMPONENT, extractComponent),
         vscode.commands.registerCommand(COMMANDS.FIND_EXTRACTABLE_PATTERNS, findExtractablePatterns),
+        vscode.commands.registerCommand(COMMANDS.CLOSE_COMPLETED_TAG, closeCompletedTag),
     );
 
     // ── Diagnostics (debounced on keystroke, immediate on open/save) ──

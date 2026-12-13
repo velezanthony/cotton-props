@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as path from 'path';
+import { CottonSignatureHelpProvider } from '../../core/providers/signature-help';
 
 function fixturePath(relativePath: string): string {
     return path.join(vscode.workspace.workspaceFolders![0].uri.fsPath, relativePath);
@@ -56,5 +57,43 @@ suite('SignatureHelpProvider', () => {
         // Line 1 is <div>, not cotton
         const help = await getSignatureHelp('pages/hover-test.html', 1, 5);
         assert.ok(!help || help.signatures.length === 0, 'Should not return signature outside cotton');
+    });
+
+    suite('finds the tag with the scanner rules', () => {
+        async function helpAt(marked: string): Promise<vscode.SignatureHelp | undefined> {
+            const content = marked.replace('|', '');
+            const doc = await vscode.workspace.openTextDocument({ content, language: 'html' });
+            const position = doc.positionAt(marked.indexOf('|'));
+            return new CottonSignatureHelpProvider().provideSignatureHelp(doc, position);
+        }
+
+        teardown(async () => {
+            await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        });
+
+        test('a tag inside a quoted value in the head does not hide the real tag', async () => {
+            const help = await helpAt('<c-atoms.button title="<c-x>" |');
+            assert.ok(help, 'expected the real tag signature');
+            assert.ok(help!.signatures[0].label.includes('c-atoms.button'));
+        });
+
+        test('a > inside a value does not end the head', async () => {
+            const help = await helpAt('<c-atoms.button :show="a > b" |');
+            assert.ok(help, 'expected the real tag signature');
+        });
+
+        test('no signature inside an HTML comment, script or verbatim block', async () => {
+            assert.ok(!await helpAt('<!-- <c-atoms.button |'));
+            assert.ok(!await helpAt('<script>var a = "<c-atoms.button |</script>'));
+            assert.ok(!await helpAt('{% verbatim %}<c-atoms.button |{% endverbatim %}'));
+        });
+
+        test('no signature in a plain HTML attribute value', async () => {
+            assert.ok(!await helpAt('<div title="<c-atoms.button |">'));
+        });
+
+        test('no signature in plain text after a closed tag', async () => {
+            assert.ok(!await helpAt('<c-atoms.button :a="x > y">text |'));
+        });
     });
 });

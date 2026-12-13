@@ -510,7 +510,7 @@ suite('Parity: missing-description severity setting', () => {
 
 // ── <c-vars> reading parity ───────────────────────────────────────────────
 //
-// Commit 3b8d97f unified <c-vars> attribute reading onto cvarsAttrRe(), but
+// <c-vars> attribute reading was once unified onto a shared regex, but
 // enum-default-out-of-range and dynamic-prefix-mismatch kept their own local
 // patterns. Those read a value only when it was double-quoted or contained no
 // whitespace, so a single-quoted default WITH spaces was walked into and the
@@ -609,14 +609,12 @@ suite('Parity: <c-vars> values are never walked into', () => {
 
 // ── Review findings ───────────────────────────────────────────────────────
 //
-// Two defects introduced by moving these rules onto cvarsAttrRe():
+// Two defects a regex reader of <c-vars> brings back:
 //
-//  1. cvarsAttrRe has no notion of Django blocks, so a `{# comment #}` inside
-//     <c-vars> is still read as attributes — the exact defect class the tag
-//     scanner exists to remove. Choosing cvarsAttrRe to "finish the 3b8d97f
-//     unification" kept the hole open.
-//  2. The pattern it replaced carried `/i`, and parser.ts still accepts
-//     `<C-VARS>` through cvarsOpenRe(). A case-sensitive lookup makes
+//  1. A regex has no notion of Django blocks, so a `{# comment #}` inside
+//     <c-vars> is read as attributes — the exact defect class the tag scanner
+//     exists to remove.
+//  2. The parser accepts `<C-VARS>`. A case-sensitive lookup makes
 //     missing-cvars report a declaration that the parser can see as absent.
 
 suite('Parity: <c-vars> comments and casing', () => {
@@ -642,7 +640,7 @@ suite('Parity: <c-vars> comments and casing', () => {
     test('an uppercase <C-VARS> declaration is still found', () => {
         const text = '{# @prop size:text #}\n<C-VARS size="md">';
         assert.deepStrictEqual(checkMissingCVars(makeDoc(text), text).map(d => d.message), [],
-            'parser.ts accepts <C-VARS> via cvarsOpenRe /i — this rule must agree');
+            'parser.ts accepts <C-VARS> — this rule must agree');
     });
 
     test('a mixed-case <C-vars> declaration is still found', () => {
@@ -658,9 +656,8 @@ suite('Parity: <c-vars> comments and casing', () => {
 
 // ── A commented <c-vars> must not shadow the real declaration ─────────────
 //
-// parser.ts and component-file-checks.ts blank comments before locating
-// <c-vars>; these rules did not, so an example inside a comment was taken for
-// the declaration and every check against the real one was silently skipped.
+// An example inside a comment, raw text or an annotation used to be taken for
+// the declaration, and every check against the real one was silently skipped.
 
 suite('Parity: a commented <c-vars> does not shadow the real one', () => {
 
@@ -706,5 +703,28 @@ suite('Parity: a commented <c-vars> does not shadow the real one', () => {
         const text = '{# @prop size:text #}\n{# ejemplo: <c-vars size="md"> #}';
         assert.strictEqual(checkMissingCVars(makeDoc(text), text).length, 1,
             'there is no real <c-vars> — only one written inside prose');
+    });
+
+    test('a <c-vars> inside <script> text does not shadow the real one', () => {
+        const text = [
+            `{# @prop variant:select['a','b'] #}`,
+            `<script>const tpl = '<c-vars variant="a">';</script>`,
+            `<c-vars variant="zzz">`,
+        ].join('\n');
+        assert.strictEqual(checkEnumDefaultOutOfRange(makeDoc(text), text).length, 1);
+    });
+
+    test('a <c-vars> in an @trigger example does not shadow the real one', () => {
+        const text = [
+            `{# @prop variant:select['a','b'] #}`,
+            `{# @trigger <c-vars variant="a"> #}`,
+            `<c-vars variant="zzz">`,
+        ].join('\n');
+        assert.strictEqual(checkEnumDefaultOutOfRange(makeDoc(text), text).length, 1);
+    });
+
+    test('missing-cvars is not satisfied by a declaration inside <script> text', () => {
+        const text = `{# @prop size:text #}\n<script>const tpl = '<c-vars size="md">';</script>`;
+        assert.strictEqual(checkMissingCVars(makeDoc(text), text).length, 1);
     });
 });

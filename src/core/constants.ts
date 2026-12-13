@@ -5,10 +5,14 @@ export const EXTENSION_NAME = 'Cotton Props';
  *  themselves there (`tailwindcss`, `eslint`). */
 export const DIAGNOSTIC_SOURCE = 'cotton-props';
 
-/** The literal prefix used on every Cotton tag (`<c-NAME>`). Keep this
- *  centralised — `.length` calculations in providers should derive from
- *  it so future renames are a one-line change. */
-export const COTTON_TAG_PREFIX = '<c-';
+/** The prefix every Cotton tag name carries (`c-card`, `c-atoms.button`). Keep
+ *  it centralised — offsets and `.length` calculations derive from it, so a
+ *  change is one line instead of a hunt for every literal `'c-'`. */
+export const COTTON_PREFIX = 'c-';
+
+/** How a Cotton tag opens in a template (`<c-NAME>`), derived from
+ *  `COTTON_PREFIX` so the two can never drift apart. */
+export const COTTON_TAG_PREFIX = `<${COTTON_PREFIX}`;
 
 /** File extension Cotton templates use. Centralised so glob patterns,
  *  filename checks, and the `slice(0, -EXT.length)` to derive tag names
@@ -49,6 +53,9 @@ export const COMMANDS = {
     WRAP_WITH_COMPONENT: 'cotton.wrapWithComponent',
     EXTRACT_COMPONENT: 'cotton.extractComponent',
     FIND_EXTRACTABLE_PATTERNS: 'cotton.findExtractablePatterns',
+    /** Internal: run by tag completion items after they are applied; contributed
+     *  to no menu or palette. */
+    CLOSE_COMPLETED_TAG: 'cotton.closeCompletedTag',
 } as const;
 
 /** Context-key IDs we drive via `vscode.commands.executeCommand('setContext', ...)`. */
@@ -67,11 +74,6 @@ export const BUILTIN = {
 } as const;
 
 export const BUILTIN_TAGS: readonly string[] = [BUILTIN.VARS, BUILTIN.SLOT, BUILTIN.COMPONENT];
-
-// ── Shared regex patterns ──
-
-/** Matches opening/closing cotton tags: <c-atoms.button>, </c-atoms.button> */
-export const COTTON_TAG_RE = /c-([\w.-]+)/g;
 
 // ── Diagnostic codes (shared between diagnostics.ts and quick-fix.ts) ──
 

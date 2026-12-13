@@ -1,33 +1,9 @@
 import * as vscode from 'vscode';
-import { BUILTIN_COMPLETIONS, EXTENSION_NAME } from '../constants';
+import { BUILTIN_COMPLETIONS, COMMANDS, EXTENSION_NAME } from '../constants';
 import { scanComponents, getCachedProps } from '../scanner';
 import { formatPropSummary } from '../formatting';
 import { isInsideAttributeValue } from '../helpers';
-
-type Mode = 'create' | 'rename';
-
-/** Find the matching closing tag at depth 0, regardless of its name */
-function findClosingTagOffsets(text: string, afterOpenTag: number): { start: number; end: number } | undefined {
-    let depth = 0;
-    const re = /<(\/?)c-([\w.-]+)/g;
-    re.lastIndex = afterOpenTag;
-    let m;
-    while ((m = re.exec(text)) !== null) {
-        if (m[1] === '/') {
-            if (depth === 0) {
-                const tagEnd = text.indexOf('>', m.index);
-                if (tagEnd === -1) { return undefined; }
-                return { start: m.index, end: tagEnd + 1 };
-            }
-            depth--;
-        } else {
-            const tagEnd = text.indexOf('>', m.index);
-            if (tagEnd !== -1 && text[tagEnd - 1] === '/') { continue; }
-            depth++;
-        }
-    }
-    return undefined;
-}
+import { findTagEnd } from '../tag-scanner';
 
 export class TagCompletionProvider implements vscode.CompletionItemProvider {
     provideCompletionItems(document: vscode.TextDocument, position: vscode.Position): vscode.CompletionItem[] | undefined {
@@ -63,31 +39,27 @@ export class TagCompletionProvider implements vscode.CompletionItemProvider {
             const rightMatch = lineAfter.match(/^[\w.-]*/);
             const rightExtra = rightMatch ? rightMatch[0].length : 0;
 
-            // Detect mode: is there a > after the remaining tag chars? → rename
-            const afterTag = lineAfter.substring(rightExtra);
-            const mode: Mode = /^\s*>/.test(afterTag) ? 'rename' : 'create';
-
             const replaceStart = new vscode.Position(position.line, position.character - fullMatch.length);
             const replaceEnd = new vscode.Position(position.line, position.character + rightExtra);
             const replaceRange = new vscode.Range(replaceStart, replaceEnd);
 
-            // In rename mode: find the ACTUAL closing tag by depth-matching
-            let closingRange: vscode.Range | undefined;
-            if (mode === 'rename') {
-                const fullText = document.getText();
-                const cursorOffset = document.offsetAt(position);
-                // Find the > that closes the opening tag
-                const openTagEnd = fullText.indexOf('>', cursorOffset);
-                if (openTagEnd !== -1) {
-                    const offsets = findClosingTagOffsets(fullText, openTagEnd + 1);
-                    if (offsets) {
-                        closingRange = new vscode.Range(
-                            document.positionAt(offsets.start),
-                            document.positionAt(offsets.end),
-                        );
-                    }
-                }
-            }
+            // Over an existing opening tag (its `>` already written) the item
+            // replaces the NAME and nothing else, and leaves the rest to run once
+            // it is in: auto-rename renames the partner, as for any other name
+            // change, and `closeCompletedTag` adds a closing only if the tag has
+            // none. Deciding rename-or-create here would be deciding too early:
+            // the list is requested while the name is half-deleted (`<c-atoms.`
+            // is not a valid name, so no pairing can see it), while auto-rename
+            // may still be bringing the closing in step, and VS Code keeps
+            // filtering this same list as the user types.
+            // Without a `>` the tag is being written from scratch: the snippet
+            // writes the whole empty pair at once.
+            const existingTag = isAngle && findTagEnd(document.getText(), document.offsetAt(replaceEnd)) !== undefined;
+            const closeAfter = (tag: string): vscode.Command => ({
+                title: 'Close the completed tag',
+                command: COMMANDS.CLOSE_COMPLETED_TAG,
+                arguments: [document.uri.toString(), tag],
+            });
 
             const items: vscode.CompletionItem[] = [];
 
@@ -97,9 +69,12 @@ export class TagCompletionProvider implements vscode.CompletionItemProvider {
                     { label: `${prefix}${b.tag}`, description: `${EXTENSION_NAME} built-in` },
                     vscode.CompletionItemKind.Keyword
                 );
-                item.insertText = mode === 'rename'
-                    ? `${prefix}${b.tag}`
-                    : new vscode.SnippetString(b.snippet);
+                if (existingTag) {
+                    item.insertText = `${prefix}${b.tag}`;
+                    item.command = closeAfter(b.tag);
+                } else {
+                    item.insertText = new vscode.SnippetString(b.snippet);
+                }
                 item.range = replaceRange;
                 item.filterText = `${prefix}${b.tag}`;
                 item.sortText = `0_${b.tag}`;
@@ -113,19 +88,15 @@ export class TagCompletionProvider implements vscode.CompletionItemProvider {
                     { label: `${prefix}${c.tag}`, description: EXTENSION_NAME },
                     vscode.CompletionItemKind.Module
                 );
-                item.insertText = mode === 'rename'
-                    ? `<c-${c.tag}`
-                    : new vscode.SnippetString(`<c-${c.tag}$1>$0</c-${c.tag}>`);
+                if (existingTag) {
+                    item.insertText = `<c-${c.tag}`;
+                    item.command = closeAfter(c.tag);
+                } else {
+                    item.insertText = new vscode.SnippetString(`<c-${c.tag}$1>$0</c-${c.tag}>`);
+                }
                 item.range = replaceRange;
                 item.filterText = `${prefix}${c.tag}`;
                 item.sortText = `1_${c.tag}`;
-
-                // In rename mode: also update the matching closing tag
-                if (mode === 'rename' && closingRange) {
-                    item.additionalTextEdits = [
-                        vscode.TextEdit.replace(closingRange, `</c-${c.tag}>`),
-                    ];
-                }
 
                 const props = getCachedProps(c.filePath);
                 if (props.length) {

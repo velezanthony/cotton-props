@@ -2,8 +2,8 @@ import * as vscode from 'vscode';
 import { DIAG_CODE } from '../../../constants';
 import { PROP_BLOCK_RE } from '../../../parser';
 import { attachQuickFix } from '../quick-fix-data';
-import { scanTagAttributes } from '../../../tag-scanner';
-import { findCVarsBody, HEAD_DYNAMIC_RE } from './_shared';
+import { findCVars } from '../../../tag-scanner';
+import { HEAD_DYNAMIC_RE } from './_shared';
 
 interface PropPrefixInfo {
     cleanName: string;
@@ -46,15 +46,14 @@ export function checkDynamicPrefixMismatch(
     const propPrefixes = collectPropPrefixes(text);
     if (propPrefixes.size === 0) { return diagnostics; }
 
-    const cvars = findCVarsBody(text);
+    const cvars = findCVars(text);
     if (!cvars) { return diagnostics; }
 
-    const { body, bodyOffset: bodyStart } = cvars;
+    const bodyStart = cvars.bodyOffset;
 
-    // The shared scanner, not cvarsAttrRe: both read a value as one unit, but
-    // only the scanner skips Django blocks, so `<c-vars {# el size va aqui #}>`
-    // no longer turns prose into phantom attributes.
-    for (const attr of scanTagAttributes(body)) {
+    // The shared scanner reads a value as one unit and skips Django blocks, so
+    // `<c-vars {# el size va aqui #}>` does not turn prose into phantom attributes.
+    for (const attr of cvars.attrs) {
         // `@click` / `::class` cannot be Cotton prop declarations.
         if (attr.kind === 'other') { continue; }
         const rawName = attr.raw;

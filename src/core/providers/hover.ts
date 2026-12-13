@@ -1,9 +1,8 @@
 import * as vscode from 'vscode';
-import { COTTON_TAG_RE } from '../constants';
 import { findComponentFile, getCachedComponent, getCachedProps } from '../scanner';
 import { formatPropSummary, formatPropDocs } from '../formatting';
 import { findTagContext } from '../helpers';
-import { findCottonTags, scanTagAttributes } from '../tag-scanner';
+import { findCottonTags, findTagNameAt, scanTagAttributes } from '../tag-scanner';
 import { findIsAttributes } from './is-context';
 import type { ParsedComponent } from '../models';
 
@@ -82,25 +81,21 @@ export function findPropNameAt(text: string, offset: number): string | undefined
 
 export class HoverProvider implements vscode.HoverProvider {
     provideHover(document: vscode.TextDocument, position: vscode.Position): vscode.Hover | undefined {
-        const line = document.lineAt(position.line).text;
-        const char = position.character;
+        const text = document.getText();
+        const offset = document.offsetAt(position);
 
-        for (const tagMatch of line.matchAll(COTTON_TAG_RE)) {
-            if (char >= tagMatch.index! && char <= tagMatch.index! + tagMatch[0].length) {
-                return this.hoverTag(tagMatch[1]);
-            }
-        }
+        const tagToken = findTagNameAt(text, offset);
+        if (tagToken) { return this.hoverTag(tagToken.name); }
 
         // `<c-component is="literal-target">` — hover the resolved target.
         // Scan the whole document so multi-line tag declarations are covered.
-        const offset = document.offsetAt(position);
-        for (const ctx of findIsAttributes(document.getText())) {
+        for (const ctx of findIsAttributes(text)) {
             if (offset < ctx.valueStart || offset > ctx.valueEnd) { continue; }
             if (ctx.expression || ctx.hasInterpolation) { return undefined; }
             return this.hoverTag(ctx.value);
         }
 
-        const propName = findPropNameAt(document.getText(), offset);
+        const propName = findPropNameAt(text, offset);
         if (propName !== undefined) {
             const tag = findTagContext(document, offset);
             if (tag) { return this.hoverProp(tag, propName); }
