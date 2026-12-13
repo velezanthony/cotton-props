@@ -135,3 +135,38 @@ suite('IsValueCompletionProvider', () => {
         assert.strictEqual(items.length, 0);
     });
 });
+
+suite('findIsValueContext — the open tag read by the shared scanner', () => {
+
+    /** Context with the cursor at the end of a possibly multi-line `content`. */
+    async function ctxAtEndOf(content: string) {
+        const doc = await vscode.workspace.openTextDocument({ content, language: 'html' });
+        return findIsValueContext(doc, doc.positionAt(content.length));
+    }
+
+    teardown(async () => {
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+    });
+
+    test('an is value on its own line of a multi-line tag is completed', async () => {
+        assert.strictEqual((await ctxAtEndOf('<c-component\n    is="ato'))?.partial, 'ato');
+    });
+
+    test('a > inside an earlier value does not close the tag', async () => {
+        assert.strictEqual((await ctxAtEndOf('<c-component title="a > b" is="ato'))?.partial, 'ato');
+    });
+
+    test('a c-component inside a comment or a script is not completed', async () => {
+        assert.strictEqual(await ctxAtEndOf('<!-- <c-component is="ato'), undefined);
+        assert.strictEqual(await ctxAtEndOf('<script>let s = \'<c-component is="ato'), undefined);
+    });
+
+    test('an is= written inside another attribute value is not the is value', async () => {
+        assert.strictEqual(await ctxAtEndOf('<c-component title=\'x is="ato'), undefined);
+    });
+
+    test('the cursor in a later attribute, or after the is value closed, is not completed', async () => {
+        assert.strictEqual(await ctxAtEndOf('<c-component is="card" class="ato'), undefined);
+        assert.strictEqual(await ctxAtEndOf('<c-component is="card" '), undefined);
+    });
+});

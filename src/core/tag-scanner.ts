@@ -410,6 +410,32 @@ export function findTagAtOffset(text: string, offset: number): TagAtOffset | und
     return { name: text.substring(best.index + COTTON_TAG_PREFIX.length, nameEnd), index: best.index, bodyOffset: nameEnd };
 }
 
+/** The quoted attribute value the cursor is typing in a Cotton head. */
+export interface ValueAtOffset {
+    /** Tag name without the `c-` prefix. */
+    tag: string;
+    /** Attribute name as written, prefixes included (`is`, `:is`). */
+    attribute: string;
+    /** The value from its opening quote up to the cursor. */
+    partial: string;
+}
+
+/** The value being typed at `offset`, read like the rest of the head: a `>` or
+ *  an `attr="` inside an earlier value does not open or close anything. */
+export function findValueAtOffset(text: string, offset: number): ValueAtOffset | undefined {
+    const head = findTagAtOffset(text, offset);
+    if (!head) { return undefined; }
+    const before = text.substring(head.bodyOffset, offset);
+    // Closing the value at the cursor tells which attribute it belongs to.
+    for (const quote of ['"', '\'']) {
+        const last = scanTagAttributes(before + quote).at(-1);
+        if (last?.quote === quote && last.value !== undefined && last.valueOffset! + last.value.length === before.length) {
+            return { tag: head.name, attribute: last.raw, partial: last.value };
+        }
+    }
+    return undefined;
+}
+
 /** Index of the last candidate that starts before `limit`, or `-1`. */
 function lastBefore(candidates: readonly HeadCandidate[], limit: number): number {
     let lo = 0;
