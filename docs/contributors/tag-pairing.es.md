@@ -1040,7 +1040,7 @@ etiqueta pareja clara o no.
 
 Hover:
 
-```
+```text
 [Convertir a <c-component is="atoms.badge">]
 Cambia <c-atoms.badge> por su forma dinámica. Solo cambian la apertura y el
 cierre; los atributos y el contenido se mantienen.
@@ -1058,7 +1058,7 @@ después:  <c-component is="atoms.badge" variant="info">Nuevo</c-component>
 
 Hover:
 
-```
+```text
 [Convertir a <c-forms.input>]
 Cambia <c-component is="forms.input"> por su forma directa. ...
 ```

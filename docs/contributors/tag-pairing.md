@@ -1024,7 +1024,7 @@ has a clear pair or not.
 
 Hover:
 
-```
+```text
 [Convert to <c-component is="atoms.badge">]
 Replaces <c-atoms.badge> with its dynamic form. Only the opening and the
 closing change; attributes and content stay.
@@ -1042,7 +1042,7 @@ after:    <c-component is="atoms.badge" variant="info">New</c-component>
 
 Hover:
 
-```
+```text
 [Convert to <c-forms.input>]
 Replaces <c-component is="forms.input"> with its direct form. ...
 ```
