@@ -3,6 +3,7 @@ import { isCottonFile, filePathToTag } from '../scanner';
 import { toSnake, toKebab } from '../naming';
 import { escapeRegex } from '../regex';
 import { findCVars, findTagEnd, findTagUsages, scanTagAttributes } from '../tag-scanner';
+import { findVariableReferences } from '../template-variables';
 import type { TagAttribute } from '../tag-scanner';
 import type { UsageIndex } from '../usage-index';
 
@@ -130,21 +131,17 @@ export class CottonRenameProvider implements vscode.RenameProvider {
         // Template body starts after the <c-vars> declaration
         const cvars = findCVars(text);
         if (!cvars) { return; }
-        const bodyStart = cvars.end;
-        const body = text.substring(bodyStart);
 
         // In Django templates, props are snake_case
         const oldSnake = toSnake(oldName);
         const newSnake = toSnake(newName);
         if (oldSnake === newSnake) { return; }
 
-        // Match prop name as a whole word (not inside another word)
-        const re = new RegExp(`\\b${escapeRegex(oldSnake)}\\b`, 'g');
-        let m;
-        while ((m = re.exec(body)) !== null) {
-            const absStart = bodyStart + m.index;
+        // Only where Django reads the variable: the same word in a class name,
+        // prose or another component's attribute is not this prop.
+        for (const start of findVariableReferences(text, cvars.end, oldSnake)) {
             edit.replace(document.uri,
-                new vscode.Range(document.positionAt(absStart), document.positionAt(absStart + oldSnake.length)),
+                new vscode.Range(document.positionAt(start), document.positionAt(start + oldSnake.length)),
                 newSnake,
             );
         }

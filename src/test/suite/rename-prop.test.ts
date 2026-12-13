@@ -356,3 +356,46 @@ suite('Rename Prop — declaration and usages as the scanner reads them', () => 
         assert.strictEqual(result!.usage, '<c-probe.card data-size="x" label="any size works" ::size="s" scale="md" />');
     });
 });
+
+suite('Rename Prop — the template variable inside Django syntax only', () => {
+
+    test('a class name, prose and another component\'s attribute keep the old word', async function () {
+        this.timeout(10000);
+        const body = '<div class="text-size-lg"><p>Choose a size</p>{{ size }}{% if size == "lg" %}x{% endif %}<c-icon size="sm" /></div>';
+        const result = await renameProbe(`{# @prop si‸ze:text #}\n<c-vars size="md" />\n${body}`, 'tamano');
+        assert.ok(result, 'the rename should run');
+        assert.strictEqual(
+            result!.component,
+            '{# @prop tamano:text #}\n<c-vars tamano="md" />\n'
+            + '<div class="text-size-lg"><p>Choose a size</p>{{ tamano }}{% if tamano == "lg" %}x{% endif %}<c-icon size="sm" /></div>',
+        );
+    });
+
+    test('filters, attribute access and bound values follow the identifier rules', async function () {
+        this.timeout(10000);
+        const result = await renameProbe(
+            '<c-vars si‸ze="md" />\n{{ size|default:"md" }}{{ size.label }}{{ obj.size }}{{ sizes }}{% with s=size %}{{ s }}{% endwith %}',
+            'tamano',
+        );
+        assert.ok(result);
+        assert.strictEqual(
+            result!.component,
+            '<c-vars tamano="md" />\n{{ tamano|default:"md" }}{{ tamano.label }}{{ obj.size }}{{ sizes }}{% with s=tamano %}{{ s }}{% endwith %}',
+        );
+    });
+
+    test('a comment, script or style mentioning the variable is left alone', async function () {
+        this.timeout(10000);
+        const body = '<!-- {{ size }} -->{# {{ size }} #}<script>let s = "{{ size }}";</script><style>.a{}</style>{{ size }}';
+        const result = await renameProbe(`<c-vars si‸ze="md" />\n${body}`, 'tamano');
+        assert.ok(result);
+        assert.strictEqual(result!.component, `<c-vars tamano="md" />\n${body.replace(/\{\{ size \}\}$/, '{{ tamano }}')}`);
+    });
+
+    test('an annotation written after the declaration is renamed once, its description kept', async function () {
+        this.timeout(10000);
+        const result = await renameProbe('<c-vars si‸ze="md" />\n{# @prop size:text The size of the card #}\n<p>{{ size }}</p>', 'tamano');
+        assert.ok(result, 'the rename should run');
+        assert.strictEqual(result!.component, '<c-vars tamano="md" />\n{# @prop tamano:text The size of the card #}\n<p>{{ tamano }}</p>');
+    });
+});

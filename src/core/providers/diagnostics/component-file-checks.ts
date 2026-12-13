@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { DIAG_CODE } from '../../constants';
-import { toKebab } from '../../naming';
+import { toKebab, toSnake } from '../../naming';
 import { findCVars } from '../../tag-scanner';
+import { findVariableReferences } from '../../template-variables';
 import type { CVarsDeclaration, TagAttribute } from '../../tag-scanner';
 import { attachQuickFix } from './quick-fix-data';
 import { nameVariations, SeenDefs } from './shared';
@@ -258,13 +259,15 @@ export function checkUnusedProps(
     text: string,
 ): vscode.Diagnostic[] {
     const diagnostics: vscode.Diagnostic[] = [];
-    const body = text.substring(cvars.declaration.end);
+    const bodyStart = cvars.declaration.end;
 
-    if (!body) { return diagnostics; }
+    if (bodyStart >= text.length) { return diagnostics; }
 
     for (const attr of cvars.props) {
         const varName = attr.name;
-        const isUsed = nameVariations(varName).some(v => body.includes(v));
+        // A use is what a rename would rewrite: a read inside Django syntax, by
+        // the snake spelling Django sees. A class name or prose is not one.
+        const isUsed = findVariableReferences(text, bodyStart, toSnake(varName)).length > 0;
         if (isUsed) { continue; }
 
         const varIdx = nameOffsetOf(cvars, attr) + (attr.kind === 'dynamic' ? 1 : 0);

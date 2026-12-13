@@ -162,3 +162,34 @@ suite('Component file checks: positions inside <c-vars>', () => {
         assert.deepStrictEqual(offsets(doc, diags), [[at, at + 'size'.length]]);
     });
 });
+
+suite('checkUnusedProps — a use is a reference inside Django syntax', () => {
+
+    function unused(text: string): string[] {
+        const doc = makeDoc(text);
+        return checkUnusedProps(doc, extractCVarsInfo(doc, text)!, text).map(d => text.substring(doc.offsetAt(d.range.start), doc.offsetAt(d.range.end)));
+    }
+
+    test('a prop mentioned only in a class name, prose or another component\'s attribute is unused', () => {
+        assert.deepStrictEqual(
+            unused('<c-vars size="md" />\n<div class="text-size-lg"><p>Choose a size</p><c-icon size="sm" /></div>'),
+            ['size'],
+        );
+    });
+
+    test('a prop mentioned only in a comment, a script or as another object\'s attribute is unused', () => {
+        assert.deepStrictEqual(
+            unused('<c-vars size="md" />\n<!-- {{ size }} --><script>"{{ size }}"</script>{{ obj.size }}'),
+            ['size'],
+        );
+    });
+
+    test('a prop read in an output, a tag, an attribute value or a dynamic attribute is used', () => {
+        assert.deepStrictEqual(unused('<c-vars a="1" b="1" c="1" d="1" />\n{{ a|upper }}{% if b %}{% endif %}<div class="x-{{ c }}"></div><c-icon :size="d" />'), []);
+    });
+
+    test('a kebab prop is used through its snake spelling only', () => {
+        assert.deepStrictEqual(unused('<c-vars full-width />\n<div class="full-width"></div>'), ['full-width']);
+        assert.deepStrictEqual(unused('<c-vars full-width />\n{% if full_width %}w{% endif %}'), []);
+    });
+});
